@@ -105,11 +105,19 @@ func (m *Model) render() {
 	m.composerShown = room >= minBody+2
 	m.sendLines = nil
 	if m.composerShown {
-		rows = max(min(rows, room-minBody-1), 1)
-		// How the last send went, above the composer's rule, in what
-		// room is left.
+		// How the last send went, above the composer's rule. It comes
+		// before the composer's extra lines, and when a send has a result
+		// its first line is shown even if the transcript drops one line
+		// below its fewest (never below one): "not sent" must not vanish
+		// in a short pane.
 		send := m.sendState()
-		m.sendLines = send[:min(len(send), room-minBody-1-rows)]
+		need := min(len(send), 1)
+		rows = max(min(rows, room-minBody-1-need), 1)
+		n := min(len(send), max(room-minBody-1-rows, 0))
+		if n == 0 && need == 1 && room-1-rows-1 >= 1 {
+			n = 1
+		}
+		m.sendLines = send[:n]
 		extra = len(m.sendLines) + rows + 1
 	}
 	m.draft.SetWidth(m.width)

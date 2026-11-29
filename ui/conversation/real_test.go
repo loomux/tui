@@ -109,10 +109,12 @@ func run(t *testing.T, c *client.Client, id string) *program {
 		keys.Close()
 		select {
 		case <-pr.exited:
+			r.screen.Close()
 		case <-time.After(20 * time.Second):
-			t.Error("the program didn't stop")
+			// Not closed: an event loop that is only stalled could still
+			// resume and race Close.
+			t.Error("the program didn't stop; the screen is left open")
 		}
-		r.screen.Close()
 	})
 	return pr
 }

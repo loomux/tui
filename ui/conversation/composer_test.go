@@ -155,6 +155,35 @@ func TestComposerSendsTheDraftAsTyped(t *testing.T) {
 	}
 }
 
+// In a short pane the send's result still shows: it comes before the
+// composer's extra lines and, if need be, one of the transcript's (#41
+// review). The window is still filled exactly.
+func TestComposerSendResultShowsInAShortPane(t *testing.T) {
+	for _, hgt := range []int{7, 8} {
+		for _, multi := range []bool{false, true} {
+			h := opened(t, fixture())
+			h.api.send = func(client.SendRequest) (*client.Dispatch, error) {
+				return nil, &client.Error{Status: 400, Code: "bad_request", Message: "refused"}
+			}
+			h.send(tea.WindowSizeMsg{Width: 80, Height: hgt})
+			h.key("i")
+			h.typeText("hi")
+			if multi {
+				h.key("alt+enter")
+				h.typeText("there")
+			}
+			h.key("enter")
+			view := h.m.View()
+			if !strings.Contains(view, "not sent") {
+				t.Errorf("height %d multi=%v: the send result isn't shown:\n%s", hgt, multi, view)
+			}
+			if n := len(strings.Split(view, "\n")); n != hgt {
+				t.Errorf("height %d multi=%v: %d lines", hgt, multi, n)
+			}
+		}
+	}
+}
+
 // A whitespace edit made while the send is in flight isn't lost when the
 // send succeeds: the draft is cleared only if it still holds what went.
 func TestComposerKeepsAnEditMadeDuringTheSend(t *testing.T) {
