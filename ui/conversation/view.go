@@ -2,6 +2,7 @@ package conversation
 
 import (
 	"cmp"
+	"fmt"
 	"slices"
 	"strconv"
 	"strings"
@@ -28,20 +29,25 @@ var (
 	warn    = lipgloss.NewStyle().Foreground(lipgloss.Yellow)
 	needs   = warn.Bold(true)
 	bad     = lipgloss.NewStyle().Foreground(lipgloss.Red)
+	reverse = lipgloss.NewStyle().Reverse(true)
 )
 
 const (
 	// bodyIndent is how far a message's text stands in from its name.
 	bodyIndent = "   "
-	// minBody is the fewest transcript lines the task lines leave: in a
-	// window too short for both, the transcript wins.
+	// minBody is the fewest transcript lines the composer and the task
+	// lines leave: in a window too short for all, the transcript wins,
+	// then the composer.
 	minBody = 3
 	// maxStatus is the most task lines shown.
 	maxStatus = 3
+	// maxSendLines is the most lines a send's error takes.
+	maxSendLines = 3
 )
 
 // View is the whole window: the header, the transcript, the tasks'
-// status lines and the footer. It is empty until the size is known.
+// status lines, the composer and the footer. It is empty until the size
+// is known.
 func (m *Model) View() string {
 	if m.width <= 0 || m.height <= 0 {
 		return ""
@@ -58,6 +64,9 @@ func (m *Model) View() string {
 			if len(m.status) > 0 {
 				lines = append(lines, faint.Render(strings.Repeat("─", m.width)))
 				lines = append(lines, m.status...)
+			}
+			if m.composerShown {
+				lines = append(lines, m.composerLines()...)
 			}
 		}
 	}
@@ -84,13 +93,32 @@ func (m *Model) render() {
 		return
 	}
 	room := max(m.height-2, 0) // between the header and the footer
-	m.status = m.statusLines()
-	extra := 0
-	if len(m.status) > 0 {
-		extra = len(m.status) + 1 // and the rule above them
+	// The composer: its rule and its lines, as many as the message has
+	// up to maxComposerRows while it is written, else one.
+	rows := 1
+	if m.composing {
+		rows = min(max(m.draft.LineCount(), 1), maxComposerRows)
 	}
-	if room-extra < minBody {
-		m.status, extra = nil, 0
+	// A window too short for it and the transcript's fewest lines shows
+	// the transcript.
+	extra := 0
+	m.composerShown = room >= minBody+2
+	m.sendLines = nil
+	if m.composerShown {
+		rows = max(min(rows, room-minBody-1), 1)
+		// How the last send went, above the composer's rule, in what
+		// room is left.
+		send := m.sendState()
+		m.sendLines = send[:min(len(send), room-minBody-1-rows)]
+		extra = len(m.sendLines) + rows + 1
+	}
+	m.draft.SetWidth(m.width)
+	m.draft.SetHeight(rows)
+	m.status = m.statusLines()
+	if len(m.status) > 0 && room-extra-len(m.status)-1 >= minBody {
+		extra += len(m.status) + 1 // and the rule above them
+	} else {
+		m.status = nil
 	}
 	m.body.SetWidth(m.width)
 	m.body.SetHeight(room - extra)
@@ -143,6 +171,8 @@ func (m *Model) streamState() string {
 		return problem(errText(m.err))
 	case m.streamErr != nil:
 		return problem(errText(m.streamErr))
+	case m.id == "":
+		return faint.Render("new")
 	case m.reconnecting:
 		return warn.Render("reconnecting…")
 	case m.connected:
@@ -156,20 +186,41 @@ func (m *Model) footer() string {
 	switch {
 	case m.signedOut:
 		return warn.Render(" The server refused the token. Sign in again: loomux login")
+	case m.confirming != "":
+		return warn.Render(fmt.Sprintf(" cancel the turn in flight? %s/N", first(m.keys, keymap.Yes)))
 	case m.notice != "":
 		return " " + m.notice
 	case m.help:
 		return " " + m.hint(keymap.Back, "back") + "  " + m.hint(keymap.Quit, "quit")
+	case m.composing:
+		var hints []string
+		for _, h := range []struct {
+			a    keymap.Action
+			does string
+		}{{keymap.Send, "send"}, {keymap.Newline, "new line"}, {keymap.Back, "stop writing"}, {keymap.Cancel, "cancel the turn"}} {
+			if h.a == keymap.Cancel {
+				if _, ok := m.st.inFlight(); !ok {
+					continue
+				}
+			}
+			if k := m.keyOn(keymap.ComposerScreen, h.a); k != "" {
+				hints = append(hints, strong.Render(k)+faint.Render(" "+h.does))
+			}
+		}
+		return row(" "+strings.Join(hints, "  "), "", m.width)
 	}
 	hints := []string{
+		m.hint(keymap.Compose, "write"),
 		m.hint(keymap.Back, "back"),
 		m.hint(keymap.Transcript, "transcript"),
-		strong.Render(m.keys.Keys(keymap.Up)[0]+"/"+m.keys.Keys(keymap.Down)[0]) + faint.Render(" scroll"),
 		m.hint(keymap.Quit, "quit"),
+		strong.Render(m.keys.Keys(keymap.Up)[0]+"/"+m.keys.Keys(keymap.Down)[0]) + faint.Render(" scroll"),
 	}
 	body := m.body
 	if m.tr != nil {
-		hints, body = slices.Delete(hints, 1, 2), m.tr.body
+		hints, body = slices.Delete(slices.Delete(hints, 2, 3), 0, 1), m.tr.body
+	} else if _, ok := m.st.inFlight(); ok {
+		hints = slices.Insert(hints, 1, m.hint(keymap.Cancel, "cancel"))
 	}
 	var more string
 	if !body.AtBottom() {
@@ -182,6 +233,42 @@ func (m *Model) footer() string {
 // writes them.
 func (m *Model) hint(a keymap.Action, does string) string {
 	return strong.Render(m.keys.Keys(a)[0]) + faint.Render(" "+does)
+}
+
+// composerLines are the composer: how the last send went, a rule, then
+// the message.
+func (m *Model) composerLines() []string {
+	lines := append(slices.Clone(m.sendLines), faint.Render(strings.Repeat("─", m.width)))
+	return append(lines, strings.Split(m.draft.View(), "\n")...)
+}
+
+// sendState is how the last send went, wrapped, at most maxSendLines.
+func (m *Model) sendState() []string {
+	var style lipgloss.Style
+	var text string
+	switch {
+	case m.sending:
+		style, text = busy, "sending…"
+	case m.sendErr != nil:
+		style, text = bad, "⚠ "+errText(m.sendErr)
+	case m.busyNote != "":
+		style, text = warn, m.busyNote
+	default:
+		return nil
+	}
+	lines := paint(style, indent(" ", wrap(text, m.width-2)))
+	return lines[:min(len(lines), maxSendLines)]
+}
+
+// keyOn is the first of an action's keys that works on a screen: in the
+// composer, cancel is ctrl+c, as x types an x.
+func (m *Model) keyOn(s keymap.Screen, a keymap.Action) string {
+	for _, b := range m.keys.Help(s) {
+		if b.Action == a {
+			return b.Keys[0]
+		}
+	}
+	return ""
 }
 
 func (m *Model) helpLines() []string {
@@ -214,7 +301,11 @@ func (m *Model) content() []string {
 		out = append(out, faint.Render(" ↑ scroll up for older messages"), "")
 	}
 	items := m.st.timeline()
-	if len(items) == 0 {
+	switch {
+	case len(items) > 0:
+	case m.id == "":
+		out = append(out, faint.Render(" A new conversation: its first message starts it."))
+	default:
 		out = append(out, faint.Render(" no messages yet"))
 	}
 	for i, it := range items {

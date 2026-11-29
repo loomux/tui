@@ -26,6 +26,30 @@ func (f *fakeAPI) Transcript(_ context.Context, _ string, _ client.Page) (*clien
 	return &client.Transcript{}, nil
 }
 
+// Send makes a new conversation, conv-new, for a message without one.
+func (f *fakeAPI) Send(_ context.Context, m client.SendRequest) (*client.Dispatch, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.sends = append(f.sends, m)
+	id := m.ConversationID
+	if id == "" {
+		id = "conv-new"
+	}
+	if _, ok := f.convs[id]; !ok {
+		if f.convs == nil {
+			f.convs = map[string]*client.Conversation{}
+		}
+		f.convs[id] = &client.Conversation{ConversationID: id}
+	}
+	c := f.convs[id]
+	c.Messages = append(c.Messages, client.Message{ID: "m-sent-" + id, Role: client.RoleUser, Content: m.Message, DispatchID: "d-sent"})
+	return &client.Dispatch{DispatchID: "d-sent", ConversationID: id, Status: client.DispatchQueued}, nil
+}
+
+func (f *fakeAPI) CancelDispatch(context.Context, string) (*client.Cancelled, error) {
+	return nil, &client.Error{Status: 409, Code: client.CodeConflict, Message: "the dispatch isn't running"}
+}
+
 // OpenStream is a stream already closed: the harness runs every command
 // to its end, and an open stream's next event may never come.
 func (f *fakeAPI) OpenStream(id string) *client.Stream { return closedStream(id) }

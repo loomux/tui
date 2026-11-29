@@ -484,8 +484,8 @@ func TestOpenAtStartDoesntReplaceAnOpenConversation(t *testing.T) {
 	}
 	h.flush()
 	h.wantConversation("conv-await", "notes")
-	if h.app.convID != "conv-await" {
-		t.Errorf("the open conversation is %q, want conv-await", h.app.convID)
+	if h.app.conv.ID() != "conv-await" {
+		t.Errorf("the open conversation is %q, want conv-await", h.app.conv.ID())
 	}
 	if f := h.footer(); !strings.Contains(f, `didn't open "conv-old"`) {
 		t.Errorf("footer %q, want it to say the late open was dropped", f)

@@ -16,7 +16,7 @@
    o              open in the browser
    T              take it back from the terminal driving it
    ?              help
-   q              quit
+   q/ctrl+c       quit
 
  While typing a filter (/)
    esc    back

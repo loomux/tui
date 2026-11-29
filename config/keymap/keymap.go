@@ -81,10 +81,15 @@ const (
 	No              Action = "no"
 	Choose          Action = "choose" // the key at index i chooses option i+1
 	Reply           Action = "reply"
+	Compose         Action = "compose"
 	Send            Action = "send"
 	Newline         Action = "newline"
 	Help            Action = "help"
 	Quit            Action = "quit"
+	// Exit is ctrl+c's quit, on the screens where ctrl+c cancels nothing:
+	// on a conversation and in the composer it cancels the turn in
+	// flight, and one key can't be two actions on one screen.
+	Exit Action = "exit"
 )
 
 var (
@@ -124,10 +129,12 @@ var defs = []def{
 	{No, []string{"n"}, []Screen{ConversationScreen}, "answer no"},
 	{Choose, []string{"1", "2", "3", "4", "5", "6", "7", "8", "9"}, []Screen{ConversationScreen}, "choose an option by its number"},
 	{Reply, []string{"r"}, []Screen{ConversationScreen}, "reply with text"},
+	{Compose, []string{"i"}, []Screen{ConversationScreen}, "write a message"},
 	{Send, []string{"enter"}, []Screen{ComposerScreen}, "send"},
 	{Newline, []string{"alt+enter"}, []Screen{ComposerScreen}, "new line"},
 	{Help, []string{"?"}, browse, "help"},
 	{Quit, []string{"q"}, browse, "quit"},
+	{Exit, []string{"ctrl+c"}, []Screen{ListScreen, HelpScreen}, "quit"},
 }
 
 // Actions returns every action, in the keymap's order.
@@ -328,9 +335,17 @@ func (m *Map) Help(s Screen) []Binding {
 }
 
 // HelpText renders Help(s) as plain text, one binding a line: the keys
-// ("k/up", a run of characters as "1-9"), then what they do.
+// ("k/up", a run of characters as "1-9"), then what they do. Bindings
+// next to each other that do the same (quit and exit) share a line.
 func (m *Map) HelpText(s Screen) string {
-	bs := m.Help(s)
+	var bs []Binding
+	for _, b := range m.Help(s) {
+		if n := len(bs); n > 0 && bs[n-1].Help == b.Help {
+			bs[n-1].Keys = append(slices.Clone(bs[n-1].Keys), b.Keys...)
+			continue
+		}
+		bs = append(bs, b)
+	}
 	cols := make([]string, len(bs))
 	width := 0
 	for i, b := range bs {

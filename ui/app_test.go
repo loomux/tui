@@ -53,6 +53,9 @@ type fakeAPI struct {
 	// client's own.
 	version *client.Version
 	verErr  error
+
+	// POST /dispatch (n, then the composer's send).
+	sends []client.SendRequest
 }
 
 func (f *fakeAPI) Conversations(_ context.Context, limit int) (*client.ConversationPage, error) {
@@ -756,7 +759,6 @@ func TestQuit(t *testing.T) {
 // doing nothing.
 func TestActionsNotYetHere(t *testing.T) {
 	for k, want := range map[string]string{
-		"n": "starting a conversation",
 		"w": "watching",
 	} {
 		h := loaded(t, 80, 24)

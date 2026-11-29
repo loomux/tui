@@ -203,6 +203,65 @@ func TestScreenAgainstARealServer(t *testing.T) {
 	}
 }
 
+// The composer against the server: a message sent with enter, a second
+// one refused while the first is in flight (and kept), the first
+// cancelled after a yes, then the second sent again.
+func TestComposerAgainstARealServer(t *testing.T) {
+	srv := apitest.New(t)
+	c := signedIn(t, srv)
+	task := srv.SeedConversation("", "fix the flaky test", "Done.")
+	p := run(t, c, task.ConversationID)
+	p.wait([]string{"● live", "Done."})
+
+	release := srv.Dispatcher.Block()
+	defer release()
+	p.typeKeys("i")
+	p.wait([]string{"enter sends"})
+	p.typeKeys("first\x1b\rquestion\r") // alt+enter between the lines
+	p.wait([]string{"first", "question", "◐ "}, "sending…")
+
+	p.typeKeys("second\r")
+	p.wait([]string{"not sent: a turn is in flight", "> second"})
+
+	p.typeKeys("\x03") // ctrl+c, while writing
+	p.wait([]string{"cancel the turn in flight? y/N"})
+	p.typeKeys("y")
+	p.wait([]string{"✗ the turn failed"}, "◐ ")
+
+	release()
+	p.typeKeys("\r")
+	p.wait([]string{"you ·", "second", "loomux ·", "ok"}, "◐ ", "> second", "not sent")
+
+	var got []string
+	for _, d := range srv.Dispatcher.Dispatches() {
+		got = append(got, d.Message)
+	}
+	if want := []string{"first\nquestion", "second"}; strings.Join(got, "|") != strings.Join(want, "|") {
+		t.Errorf("the server ran %q, want %q", got, want)
+	}
+}
+
+// A new conversation: the screen has no id until its first message, and
+// then follows the conversation the server made.
+func TestNewConversationAgainstARealServer(t *testing.T) {
+	srv := apitest.New(t)
+	c := signedIn(t, srv)
+	p := run(t, c, "")
+	p.wait([]string{"new conversation", "A new conversation", "enter sends"})
+	p.typeKeys("hello\r")
+	p.wait([]string{"● live", "you ·", "hello", "loomux ·", "ok"}, "A new conversation")
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	page, err := c.Conversations(ctx, 0)
+	if err != nil || len(page.Conversations) != 1 {
+		t.Fatalf("the server's conversations: %+v, %v; want the new one", page, err)
+	}
+	conv, err := c.Conversation(ctx, page.Conversations[0].ConversationID, client.Page{})
+	if err != nil || len(conv.Messages) != 2 || conv.Messages[0].Content != "hello" {
+		t.Errorf("the server's conversation: %+v, %v", conv, err)
+	}
+}
+
 // Logging out elsewhere ends the session: its stream ends, the reconnect
 // is refused with the 401, and the root hears SignedOutMsg.
 func TestScreenIsSignedOutWhenItsSessionEnds(t *testing.T) {

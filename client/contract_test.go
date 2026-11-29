@@ -579,3 +579,23 @@ func TestContractServerIsLoopback(t *testing.T) {
 		t.Errorf("Server() = %q, want %q", c.Server(), srv.URL)
 	}
 }
+
+// The answers the composer, the cancel and the conversation's take back
+// tell apart (T6), from the server itself.
+func TestContractComposerRefusals(t *testing.T) {
+	srv := apitest.New(t)
+	c := newClient(t, srv)
+	if _, err := c.Send(ctx(t), client.SendRequest{ConversationID: "not a valid id!", Message: "hi"}); !client.Is(err, client.CodeInvalidRequest) {
+		t.Errorf("a bad conversation id: %v, want 400 invalid_request", err)
+	}
+	if _, err := c.Release(ctx(t), "no-such-task", ""); !client.Is(err, client.CodeNotFound) {
+		t.Errorf("take back of an unknown task: %v, want 404", err)
+	}
+	signedOut := clientWith(t, srv, "not-a-token")
+	if _, err := signedOut.CancelDispatch(ctx(t), "d1"); !client.Unauthorized(err) {
+		t.Errorf("a cancel with a bad token: %v, want 401", err)
+	}
+	if _, err := signedOut.Release(ctx(t), "t1", ""); !client.Unauthorized(err) {
+		t.Errorf("a take back with a bad token: %v, want 401", err)
+	}
+}

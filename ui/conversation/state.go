@@ -140,6 +140,33 @@ func (s *state) dispatchUpdate(u client.DispatchUpdate) (refetch bool) {
 	return refetch
 }
 
+// sent takes a send's answer: its turn is in the transcript at once,
+// until a fetch or the stream says more of it.
+func (s *state) sent(d client.Dispatch) {
+	if indexDispatch(s.dispatches, d.DispatchID) < 0 {
+		s.dispatches = append(s.dispatches, d)
+	}
+}
+
+// inView puts the turn a conversation_busy named in the transcript, as
+// in flight, until a fetch says how it is.
+func (s *state) inView(id string) {
+	if id != "" && indexDispatch(s.dispatches, id) < 0 {
+		s.dispatches = append(s.dispatches, client.Dispatch{DispatchID: id})
+	}
+}
+
+// inFlight is the newest turn in flight: its dispatch is queued or
+// running.
+func (s *state) inFlight() (client.Dispatch, bool) {
+	for i := len(s.dispatches) - 1; i >= 0; i-- {
+		if !s.dispatches[i].Done() {
+			return s.dispatches[i], true
+		}
+	}
+	return client.Dispatch{}, false
+}
+
 // itemKind is what one entry of the transcript is.
 type itemKind int
 

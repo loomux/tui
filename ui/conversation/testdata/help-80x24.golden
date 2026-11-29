@@ -17,8 +17,8 @@
    n              answer no
    1-9            choose an option by its number
    r              reply with text
+   i              write a message
    ?              help
    q              quit
-
 
  esc back  q quit

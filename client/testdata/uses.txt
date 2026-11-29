@@ -183,10 +183,12 @@ POST /api/v1/dispatch response:busy .dispatch_id string
 POST /api/v1/dispatch response:busy .error string
 POST /api/v1/dispatch status 200
 POST /api/v1/dispatch status 202
+POST /api/v1/dispatch status 400
 POST /api/v1/dispatch status 401
 POST /api/v1/dispatch status 409
 POST /api/v1/dispatch status 413
 POST /api/v1/dispatch status 422
+POST /api/v1/dispatch status 500
 POST /api/v1/dispatch status 503
 
 GET /api/v1/dispatches/{id}
@@ -213,8 +215,10 @@ POST /api/v1/dispatches/{id}/cancel response .dispatch_id string omitempty
 POST /api/v1/dispatches/{id}/cancel response .task_id string omitempty
 POST /api/v1/dispatches/{id}/cancel response-header Content-Type
 POST /api/v1/dispatches/{id}/cancel status 202
+POST /api/v1/dispatches/{id}/cancel status 401
 POST /api/v1/dispatches/{id}/cancel status 404
 POST /api/v1/dispatches/{id}/cancel status 409
+POST /api/v1/dispatches/{id}/cancel status 500
 
 POST /api/v1/tasks/{id}/cancel
 POST /api/v1/tasks/{id}/cancel request-header Authorization
@@ -376,6 +380,8 @@ POST /api/v1/tasks/{id}/release response .status string
 POST /api/v1/tasks/{id}/release response .task_id string
 POST /api/v1/tasks/{id}/release response-header Content-Type
 POST /api/v1/tasks/{id}/release status 200
+POST /api/v1/tasks/{id}/release status 401
+POST /api/v1/tasks/{id}/release status 404
 POST /api/v1/tasks/{id}/release status 502
 
 GET /api/v1/tasks/{id}/transcript
