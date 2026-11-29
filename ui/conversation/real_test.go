@@ -84,6 +84,8 @@ type program struct {
 	root *root
 	keys io.Writer
 	done chan error
+	// exited closes once p.Run has returned (done carries its error once).
+	exited chan struct{}
 }
 
 // run starts the screen of conversation id at 80x24 and stops it when
@@ -93,14 +95,23 @@ func run(t *testing.T, c *client.Client, id string) *program {
 	r := &root{signedOutC: make(chan error, 1), screen: conversation.New(conversation.Options{Client: c, ID: id, Profile: "test", Title: "apitest", Width: 80, Height: 24})}
 	in, keys := io.Pipe()
 	p := tea.NewProgram(r, tea.WithInput(in), tea.WithOutput(&bytes.Buffer{}), tea.WithWindowSize(80, 24), tea.WithoutSignals())
-	pr := &program{t: t, root: r, keys: keys, done: make(chan error, 1)}
+	pr := &program{t: t, root: r, keys: keys, done: make(chan error, 1), exited: make(chan struct{})}
 	go func() {
 		_, err := p.Run()
 		pr.done <- err
+		close(pr.exited)
 	}()
 	t.Cleanup(func() {
+		// Kill cancels the program but doesn't wait for its event loop: the
+		// screen is closed only once Run has returned, so Close can't race
+		// an Update still reading the model.
 		p.Kill()
 		keys.Close()
+		select {
+		case <-pr.exited:
+		case <-time.After(20 * time.Second):
+			t.Error("the program didn't stop")
+		}
 		r.screen.Close()
 	})
 	return pr

@@ -171,9 +171,11 @@ func (m *Model) onPaste(msg tea.PasteMsg) tea.Cmd {
 // as that send went: its key, and its conversation (none for a new
 // conversation's first message, as the server asks of a retry).
 func (m *Model) submit() tea.Cmd {
-	text := strings.TrimSpace(m.draft.Value())
+	// The message goes as typed: whitespace only decides whether there is
+	// one (an indented snippet keeps its first line's indentation).
+	text := m.draft.Value()
 	switch {
-	case text == "":
+	case strings.TrimSpace(text) == "":
 		return nil
 	case m.sending:
 		m.notice = "sending…"
@@ -213,7 +215,9 @@ func (m *Model) onSent(msg sentMsg) tea.Cmd {
 	switch {
 	case msg.err == nil:
 		m.last = nil
-		if strings.TrimSpace(m.draft.Value()) == msg.req.Message {
+		// Cleared only if it still holds exactly what was sent: an edit made
+		// while the send was in flight, whitespace included, is kept.
+		if m.draft.Value() == msg.req.Message {
 			m.draft.Reset()
 		}
 		m.follow = true

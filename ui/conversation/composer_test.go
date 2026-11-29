@@ -133,8 +133,42 @@ func TestComposerIsMultiLine(t *testing.T) {
 	// Keys are the conversation's again: j scrolls rather than typing.
 	h.key("j")
 	h.key("i", "enter")
-	if got := h.lastSend().Message; got != "first\nsecond" {
-		t.Errorf("sent %q, want the two lines", got)
+	// Sent as typed: the spaces before "first" stay (only an all-blank draft isn't sent).
+	if got := h.lastSend().Message; got != "   first\nsecond" {
+		t.Errorf("sent %q, want the two lines as typed", got)
+	}
+}
+
+// The message goes exactly as typed: an indented snippet keeps its first
+// line's indentation and its trailing newline (#41 review).
+func TestComposerSendsTheDraftAsTyped(t *testing.T) {
+	h := opened(t, fixture())
+	h.api.send = queued("d2")
+	h.key("i")
+	h.typeText("    if x {")
+	h.key("alt+enter")
+	h.typeText("        y()")
+	h.key("alt+enter")
+	h.key("enter")
+	if got := h.lastSend().Message; got != "    if x {\n        y()\n" {
+		t.Errorf("sent %q, want the snippet as typed", got)
+	}
+}
+
+// A whitespace edit made while the send is in flight isn't lost when the
+// send succeeds: the draft is cleared only if it still holds what went.
+func TestComposerKeepsAnEditMadeDuringTheSend(t *testing.T) {
+	h := opened(t, fixture())
+	h.api.send = queued("d2")
+	h.key("i")
+	h.typeText("hi")
+	h.hold()
+	h.key("enter")
+	h.has("sending…")
+	h.typeText(" ")
+	h.release()
+	if got := h.m.draft.Value(); got != "hi " {
+		t.Errorf("draft after the send = %q, want the edit kept", got)
 	}
 }
 
