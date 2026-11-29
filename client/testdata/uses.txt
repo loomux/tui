@@ -21,6 +21,11 @@ GET /api/v1/conversations request-header Authorization
 GET /api/v1/conversations response - object
 GET /api/v1/conversations response .conversations []object
 GET /api/v1/conversations response .conversations[].conversation_id string
+GET /api/v1/conversations response .conversations[].held_by object omitempty nullable
+GET /api/v1/conversations response .conversations[].held_by.client_kind string
+GET /api/v1/conversations response .conversations[].held_by.client_label string
+GET /api/v1/conversations response .conversations[].held_by.since time
+GET /api/v1/conversations response .conversations[].pending_confirmation_id string omitempty
 GET /api/v1/conversations response .conversations[].preview string
 GET /api/v1/conversations response .conversations[].status string
 GET /api/v1/conversations response .conversations[].updated_at time
@@ -99,6 +104,20 @@ GET /api/v1/conversations/{id} response .tasks[].created_at time
 GET /api/v1/conversations/{id} response .tasks[].error_class string omitempty
 GET /api/v1/conversations/{id} response .tasks[].exit_code number omitempty nullable
 GET /api/v1/conversations/{id} response .tasks[].failure_reason string omitempty
+GET /api/v1/conversations/{id} response .tasks[].hold object nullable
+GET /api/v1/conversations/{id} response .tasks[].hold.acquired_at time
+GET /api/v1/conversations/{id} response .tasks[].hold.client_kind string
+GET /api/v1/conversations/{id} response .tasks[].hold.client_label string
+GET /api/v1/conversations/{id} response .tasks[].hold.ended_at time omitempty nullable
+GET /api/v1/conversations/{id} response .tasks[].hold.ended_reason string omitempty
+GET /api/v1/conversations/{id} response .tasks[].hold.expires_at time
+GET /api/v1/conversations/{id} response .tasks[].hold.id string
+GET /api/v1/conversations/{id} response .tasks[].hold.mode string
+GET /api/v1/conversations/{id} response .tasks[].hold.prev_status string
+GET /api/v1/conversations/{id} response .tasks[].hold.renewed_at time
+GET /api/v1/conversations/{id} response .tasks[].hold.session_id string
+GET /api/v1/conversations/{id} response .tasks[].hold.task_id string
+GET /api/v1/conversations/{id} response .tasks[].hold.ttl_seconds number
 GET /api/v1/conversations/{id} response .tasks[].id string
 GET /api/v1/conversations/{id} response .tasks[].kind string
 GET /api/v1/conversations/{id} response .tasks[].output_tail string omitempty
