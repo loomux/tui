@@ -99,7 +99,8 @@ messages or PR text. Use `example.net` / `example.org` hosts in examples.
 - Each PR with a user-visible change adds a changelog fragment in
   `changes/` (see `changes/README.md`).
 - Add a dependency only when code uses it. The UI stack (Bubble Tea,
-  Bubbles, Lip Gloss, Glamour) arrives with the first UI ticket.
+  Bubbles, Lip Gloss, Glamour) is in `go.mod` since T4/T5, so a new screen
+  doesn't need another one.
 - Standard engineering workflow applies (TDD, etc.). Don't reopen decisions
   the design settled without a concrete reason found while building.
 

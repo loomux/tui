@@ -39,9 +39,20 @@ type fakeAPI struct {
 	releaseErr error
 	released   []string // task ids, in order
 	releasedAs []string // the hold ids sent
+	// convGate, when set, holds the answer to Conversation for slowConvID
+	// until it is closed: a slow server, for the tests that race it.
+	// convEntered, when set, is sent the id once that answer is asked for.
+	convGate    <-chan struct{}
+	convEntered chan<- struct{}
+	slowConvID  string
 
 	// GET /tasks/{id}/transcript (the conversation's p).
 	turnsErr error
+
+	// GET /version (the start-up check); a nil version is this
+	// client's own.
+	version *client.Version
+	verErr  error
 }
 
 func (f *fakeAPI) Conversations(_ context.Context, limit int) (*client.ConversationPage, error) {
@@ -145,6 +156,39 @@ func (h *harness) send(msg tea.Msg) {
 		h.t.Fatalf("Update returned another model: %T", m)
 	}
 	h.run(cmd)
+}
+
+// spawn runs cmd as Bubble Tea does, in the background, and sends the
+// messages it yields (a batch's too) to the channel it returns, which
+// closes when all of them are in.
+func spawn(cmd tea.Cmd) <-chan tea.Msg {
+	out := make(chan tea.Msg, 8)
+	var wg sync.WaitGroup
+	var run func(tea.Cmd)
+	run = func(c tea.Cmd) {
+		if c == nil {
+			return
+		}
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			switch msg := c().(type) {
+			case nil:
+			case tea.BatchMsg:
+				for _, b := range msg {
+					run(b)
+				}
+			default:
+				out <- msg
+			}
+		}()
+	}
+	run(cmd)
+	go func() {
+		wg.Wait()
+		close(out)
+	}()
+	return out
 }
 
 // flush feeds the messages commands yielded back in, except the timer's
