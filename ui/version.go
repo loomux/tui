@@ -25,7 +25,8 @@ type versionMsg struct {
 }
 
 // checkVersion asks the server which API version it speaks, once, on
-// start. It needs no token.
+// start. The request carries the token like every request the screens
+// make; the answer says nothing about the token.
 func (a *App) checkVersion() tea.Cmd {
 	api, parent := a.api, a.reqCtx
 	return func() tea.Msg {
@@ -39,9 +40,11 @@ func (a *App) checkVersion() tea.Cmd {
 // gotVersion keeps the warning a different api_version makes. A check
 // that failed says nothing: the warning is about a server that answered
 // with another version, and a server that can't be reached is the list's
-// own error to show.
+// own error to show. An answer without an api_version says no more than
+// a failed one.
 func (a *App) gotVersion(msg versionMsg) {
-	if msg.err != nil || msg.version == nil || msg.version.APIVersion == client.APIVersion {
+	if msg.err != nil || msg.version == nil || msg.version.APIVersion == "" ||
+		msg.version.APIVersion == client.APIVersion {
 		a.apiWarning = ""
 		return
 	}

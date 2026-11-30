@@ -8,6 +8,8 @@ import (
 	"testing"
 	"time"
 
+	tea "charm.land/bubbletea/v2"
+
 	"github.com/Loomux/tui/client"
 	"github.com/Loomux/tui/config/keymap"
 	"github.com/Loomux/tui/internal/browser"
@@ -15,8 +17,17 @@ import (
 
 func (f *fakeAPI) Conversation(_ context.Context, id string, page client.Page) (*client.Conversation, error) {
 	f.mu.Lock()
-	defer f.mu.Unlock()
 	f.convAsked = append(f.convAsked, id)
+	gate, entered := f.convGate, f.convEntered
+	f.mu.Unlock()
+	if gate != nil && id == f.slowConvID {
+		if entered != nil {
+			entered <- struct{}{}
+		}
+		<-gate // a server that is slow to answer
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	if f.convErr != nil {
 		return nil, f.convErr
 	}
@@ -389,8 +400,11 @@ func TestOpenAtStartOutsideTheList(t *testing.T) {
 		Messages: []client.Message{{ID: "m-old", Role: client.RoleUser, Content: said("conv-old")}}}
 	h := handoff(t, api, Options{Open: "conv-old"})
 	h.wantConversation("conv-old", "notes")
-	if got := api.asked(); !slices.Contains(got, "conv-old") {
-		t.Errorf("fetched %q, want conv-old", got)
+	// The fetch is twice on purpose: the limit=1 one checks that the
+	// conversation exists and finds its workspace, the screen's own
+	// loads it.
+	if got := api.asked(); !slices.Equal(got, []string{"conv-old", "conv-old"}) {
+		t.Errorf("fetched %q, want conv-old for the open and then for the screen", got)
 	}
 	h.key("esc")
 	h.wantList()
@@ -399,9 +413,89 @@ func TestOpenAtStartOutsideTheList(t *testing.T) {
 	}
 }
 
+// The names may come after the fetch's conversation opens: loomux open's
+// conversation is outside the list, so nameConversation names it from
+// the workspaces the fetch saw.
+func TestOpenAtStartOutsideTheListNamesItLater(t *testing.T) {
+	api := openable()
+	api.convs["conv-old"] = &client.Conversation{ConversationID: "conv-old",
+		Tasks:    []client.Task{{ID: "t-old", WorkspaceID: wsNotes}},
+		Messages: []client.Message{{ID: "m-old", Role: client.RoleUser, Content: said("conv-old")}}}
+	h := newHarnessOpts(t, api, 100, 24, Options{Server: server, Open: "conv-old"})
+	page := h.out[0]
+	h.out = h.out[1:]
+	h.send(page) // the fetch's answer waits in h.out, after the names
+	var opened tea.Msg
+	for i, m := range h.out {
+		if _, ok := m.(openedMsg); ok {
+			opened = m
+			h.out = append(h.out[:i], h.out[i+1:]...)
+			break
+		}
+	}
+	if opened == nil {
+		t.Fatal("the fetch yielded no openedMsg")
+	}
+	h.send(opened) // before the names, which are slow
+	if l := h.lines()[0]; !strings.Contains(l, "loomux · test · conv-old ") {
+		t.Errorf("header before the names: %q", l)
+	}
+	h.flush()
+	h.wantConversation("conv-old", "notes")
+}
+
+// A slow fetch for loomux open's conversation doesn't replace one the
+// user opened while it was out: the fetch's answer is dropped.
+func TestOpenAtStartDoesntReplaceAnOpenConversation(t *testing.T) {
+	api := openable()
+	api.convs["conv-old"] = &client.Conversation{ConversationID: "conv-old",
+		Tasks:    []client.Task{{ID: "t-old", WorkspaceID: wsNotes}},
+		Messages: []client.Message{{ID: "m-old", Role: client.RoleUser, Content: said("conv-old")}}}
+	gate, entered := make(chan struct{}), make(chan struct{}, 1)
+	api.convGate, api.convEntered, api.slowConvID = gate, entered, "conv-old"
+	t.Cleanup(func() {
+		select {
+		case <-gate: // already closed by the test
+		default:
+			close(gate)
+		}
+	})
+
+	h := newHarnessOpts(t, api, 100, 24, Options{Server: server, Open: "conv-old"})
+	page := h.out[0]
+	h.out = h.out[1:]
+	// The list answers, and its commands (the fetch among them) go on in
+	// the background, as Bubble Tea runs them.
+	_, cmd := h.app.Update(page)
+	if cmd == nil {
+		t.Fatal("the list's answer yielded no command")
+	}
+	answers := spawn(cmd)
+	<-entered // the server has the fetch and is slow to answer
+	h.to("conv-await")
+	h.key("enter")
+	h.wantConversation("conv-await", "notes")
+	close(gate) // the fetch's answer comes now
+	for msg := range answers {
+		if o, ok := msg.(openedMsg); ok {
+			h.send(o)
+			break
+		}
+	}
+	h.flush()
+	h.wantConversation("conv-await", "notes")
+	if h.app.convID != "conv-await" {
+		t.Errorf("the open conversation is %q, want conv-await", h.app.convID)
+	}
+	if f := h.footer(); !strings.Contains(f, `didn't open "conv-old"`) {
+		t.Errorf("footer %q, want it to say the late open was dropped", f)
+	}
+}
+
 // A conversation the server doesn't have is named, and the list stays.
 func TestOpenAtStartNotListed(t *testing.T) {
 	h := handoff(t, &fakeAPI{}, Options{Open: "conv-nope"})
+	h.wantList()
 	if h.selected() != "conv-attn" {
 		t.Errorf("on %q", h.selected())
 	}

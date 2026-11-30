@@ -40,7 +40,7 @@ func (a *App) openByID(id, title string) tea.Cmd {
 	a.convID = id
 	a.conv = conversation.New(conversation.Options{
 		Client: a.api, ID: id, Profile: a.profile, Title: title,
-		Keys: a.keys, Width: a.width, Height: a.height, Now: a.now,
+		Keys: a.keys, Width: a.width, Height: a.conversationHeight(), Now: a.now,
 		Work: &a.work, Unshown: &a.unshown,
 	})
 	return a.conv.Init()
@@ -82,18 +82,46 @@ func (a *App) nameConversation() {
 	for _, it := range a.home.items {
 		if it.ConversationID == a.convID {
 			a.conv.SetTitle(it.workspace)
+			return
+		}
+	}
+	// loomux open's conversation is outside the list: its workspaces are
+	// the ones the fetch saw (handoff.go).
+	if a.convID == a.unlisted {
+		for _, ws := range a.unlistedWS {
+			if name := a.names[ws]; name != "" {
+				a.conv.SetTitle(name)
+				return
+			}
 		}
 	}
 }
 
-// conversationView is the open conversation's window, with the list's
-// notice, when there is one, in its footer's place.
+// conversationHeight is the conversation's window: the terminal's, less
+// the API warning's line when there is one, which conversationView draws
+// under its header.
+func (a *App) conversationHeight() int {
+	h := a.height
+	if a.apiWarning != "" {
+		h--
+	}
+	return h
+}
+
+// conversationView is the open conversation's window, the API warning
+// under its header when the server speaks another version, and the
+// list's notice, when there is one, in its footer's place.
 func (a *App) conversationView() string {
 	view := a.conv.View()
-	if a.notice == "" {
+	if view == "" {
 		return view
 	}
 	lines := strings.Split(view, "\n")
-	lines[len(lines)-1] = fit(" "+a.notice, a.width)
+	if w := a.warningLine(); w != "" && len(lines) > 1 {
+		lines = append(lines[:1], append([]string{w}, lines[1:]...)...)
+	}
+	if a.notice != "" {
+		lines[len(lines)-1] = fit(" "+a.notice, a.width)
+	}
 	return strings.Join(lines, "\n")
 }

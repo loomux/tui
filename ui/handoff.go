@@ -105,14 +105,43 @@ func (a *App) gotOpened(msg openedMsg) tea.Cmd {
 		a.notice = fmt.Sprintf("couldn't open %q: %s", clean(msg.id), clean(msg.err.Error()))
 		return nil
 	}
+	// The fetch can take a request's time: the user may have opened a
+	// conversation, started an attach, or signed out since. What they
+	// chose then wins; the fetch's answer doesn't replace it.
+	switch {
+	case a.signedOut, a.dialog != nil:
+		return nil
+	case a.conv != nil:
+		if a.convID != msg.id {
+			a.notice = fmt.Sprintf("didn't open %q: another conversation is open", clean(msg.id))
+		}
+		return nil
+	case a.starting != nil && !a.starting.cancelled:
+		return nil // starting an attach already said so
+	}
+	a.unlisted, a.unlistedWS = msg.id, workspaceIDs(msg.conv)
 	return a.openByID(msg.id, a.openedTitle(msg.conv))
+}
+
+// workspaceIDs are the workspaces a fetched conversation's tasks belong
+// to, for naming it once the names come (nameConversation).
+func workspaceIDs(conv *client.Conversation) []string {
+	var out []string
+	seen := map[string]bool{}
+	for _, t := range conv.Tasks {
+		if t.WorkspaceID != "" && !seen[t.WorkspaceID] {
+			seen[t.WorkspaceID] = true
+			out = append(out, t.WorkspaceID)
+		}
+	}
+	return out
 }
 
 // openedTitle is the workspace's name for a conversation the list
 // doesn't have, when the names have come.
 func (a *App) openedTitle(conv *client.Conversation) string {
-	for _, t := range conv.Tasks {
-		if name := a.names[t.WorkspaceID]; name != "" {
+	for _, ws := range workspaceIDs(conv) {
+		if name := a.names[ws]; name != "" {
 			return name
 		}
 	}

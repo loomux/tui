@@ -104,6 +104,11 @@ type App struct {
 	quitting      bool
 	opening       string // the conversation to open once the list is in
 	takingBack    bool   // a take back is in flight
+	// unlisted is the conversation loomux open fetched because the list
+	// didn't have it, and unlistedWS the workspaces its tasks belong to,
+	// so the header can be named once the names come (nameConversation).
+	unlisted   string
+	unlistedWS []string
 	// conv is the conversation shown over the list, while one is open,
 	// and convID its id.
 	conv   *conversation.Model
@@ -194,7 +199,7 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.WindowSizeMsg:
 		a.width, a.height = msg.Width, msg.Height
 		a.filter.SetWidth(max(1, a.width-3))
-		cmd = a.updateConversation(msg)
+		cmd = a.updateConversation(tea.WindowSizeMsg{Width: a.width, Height: a.conversationHeight()})
 	case conversation.BackMsg:
 		cmd = a.leaveConversation()
 	case conversation.SignedOutMsg:
@@ -204,7 +209,14 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case namesMsg:
 		cmd = a.gotNames(msg)
 	case versionMsg:
+		had := a.apiWarning != ""
 		a.gotVersion(msg)
+		if a.conv != nil && (a.apiWarning != "") != had {
+			// The warning's line is the conversation's to give: it opens
+			// with one line less when it is there, and gives the line
+			// back when it goes.
+			cmd = a.updateConversation(tea.WindowSizeMsg{Width: a.width, Height: a.conversationHeight()})
+		}
 	case openedMsg:
 		cmd = a.gotOpened(msg)
 	case browsedMsg:
