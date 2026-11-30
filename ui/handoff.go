@@ -64,16 +64,59 @@ func (a *App) gotBrowsed(msg browsedMsg) {
 	}
 }
 
+// openedMsg is the answer to fetching a conversation the newest page
+// doesn't have, for loomux open.
+type openedMsg struct {
+	id   string
+	conv *client.Conversation
+	err  error
+}
+
 // openAtStart opens the conversation loomux open named, once the first
-// list is in.
+// list is in. A conversation outside the newest page is fetched
+// directly (the design: loomux open <id> jumps straight to it), rather
+// than reported as missing from the list.
 func (a *App) openAtStart() tea.Cmd {
 	id := a.opening
 	a.opening = ""
-	if !a.home.selectID(id) {
-		a.notice = fmt.Sprintf("%q isn't in the list (the newest %d conversations)", clean(id), pollLimit)
+	if a.home.selectID(id) {
+		return a.openConversation()
+	}
+	api, parent := a.api, a.reqCtx
+	a.work.Start()
+	return func() tea.Msg {
+		defer a.work.Done()
+		ctx, cancel := context.WithTimeout(parent, requestTimeout)
+		defer cancel()
+		conv, err := api.Conversation(ctx, id, client.Page{Limit: 1})
+		a.keep401(err)
+		return openedMsg{id: id, conv: conv, err: err}
+	}
+}
+
+// gotOpened opens the fetched conversation, or says on the list why it
+// couldn't.
+func (a *App) gotOpened(msg openedMsg) tea.Cmd {
+	a.unshown.Said(msg.err) // handled here, whether it says it now or signs out with it
+	if a.signOutOn401(msg.err) {
 		return nil
 	}
-	return a.openConversation()
+	if msg.err != nil {
+		a.notice = fmt.Sprintf("couldn't open %q: %s", clean(msg.id), clean(msg.err.Error()))
+		return nil
+	}
+	return a.openByID(msg.id, a.openedTitle(msg.conv))
+}
+
+// openedTitle is the workspace's name for a conversation the list
+// doesn't have, when the names have come.
+func (a *App) openedTitle(conv *client.Conversation) string {
+	for _, t := range conv.Tasks {
+		if name := a.names[t.WorkspaceID]; name != "" {
+			return name
+		}
+	}
+	return ""
 }
 
 // isHeld reports whether a row is driven from a terminal: the server says

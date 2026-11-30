@@ -42,6 +42,11 @@ type fakeAPI struct {
 
 	// GET /tasks/{id}/transcript (the conversation's p).
 	turnsErr error
+
+	// GET /version (the start-up check); a nil version is this
+	// client's own.
+	version *client.Version
+	verErr  error
 }
 
 func (f *fakeAPI) Conversations(_ context.Context, limit int) (*client.ConversationPage, error) {

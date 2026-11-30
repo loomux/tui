@@ -379,13 +379,33 @@ func TestOpenAtStartShowsAll(t *testing.T) {
 	}
 }
 
-// A conversation the list doesn't have is named, and the cursor stays.
+// A conversation the newest page doesn't have is fetched directly and
+// opened (the design: loomux open <id> jumps straight to it), named by
+// its workspace when the names have come.
+func TestOpenAtStartOutsideTheList(t *testing.T) {
+	api := openable()
+	api.convs["conv-old"] = &client.Conversation{ConversationID: "conv-old",
+		Tasks:    []client.Task{{ID: "t-old", WorkspaceID: wsNotes}},
+		Messages: []client.Message{{ID: "m-old", Role: client.RoleUser, Content: said("conv-old")}}}
+	h := handoff(t, api, Options{Open: "conv-old"})
+	h.wantConversation("conv-old", "notes")
+	if got := api.asked(); !slices.Contains(got, "conv-old") {
+		t.Errorf("fetched %q, want conv-old", got)
+	}
+	h.key("esc")
+	h.wantList()
+	if h.selected() != "conv-attn" {
+		t.Errorf("back on %q, want the cursor where it was", h.selected())
+	}
+}
+
+// A conversation the server doesn't have is named, and the list stays.
 func TestOpenAtStartNotListed(t *testing.T) {
 	h := handoff(t, &fakeAPI{}, Options{Open: "conv-nope"})
 	if h.selected() != "conv-attn" {
 		t.Errorf("on %q", h.selected())
 	}
-	if f := h.footer(); !strings.Contains(f, `"conv-nope" isn't in the list`) {
+	if f := h.footer(); !strings.Contains(f, `couldn't open "conv-nope"`) || !strings.Contains(f, "conversation not found") {
 		t.Errorf("footer %q", f)
 	}
 }

@@ -26,13 +26,20 @@ func (a *App) openConversation() tea.Cmd {
 		a.notice = "attaching…"
 		return nil
 	}
+	return a.openByID(it.ConversationID, it.workspace)
+}
+
+// openByID opens conversation id over the list, named title: loomux open
+// may name one the newest page doesn't have (handoff.go fetches it
+// first), and the screen fetches it too.
+func (a *App) openByID(id, title string) tea.Cmd {
 	// The filter's input or the help, opened before the list came in,
 	// doesn't wait under the conversation.
 	a.filter.Blur()
 	a.screen = keymap.ListScreen
-	a.convID = it.ConversationID
+	a.convID = id
 	a.conv = conversation.New(conversation.Options{
-		Client: a.api, ID: a.convID, Profile: a.profile, Title: it.workspace,
+		Client: a.api, ID: id, Profile: a.profile, Title: title,
 		Keys: a.keys, Width: a.width, Height: a.height, Now: a.now,
 		Work: &a.work, Unshown: &a.unshown,
 	})

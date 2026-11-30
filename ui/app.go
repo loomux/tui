@@ -35,6 +35,9 @@ import (
 type API interface {
 	Conversations(ctx context.Context, limit int) (*client.ConversationPage, error)
 	Workspaces(ctx context.Context) ([]client.Workspace, error)
+	// Version is GET /version, the start-up check of the API version:
+	// it needs no token.
+	Version(ctx context.Context) (*client.Version, error)
 	// What an open conversation asks. A take back asks for one too, and
 	// Release ends its holds.
 	conversation.API
@@ -97,6 +100,7 @@ type App struct {
 	filter        textinput.Model
 	helpOffset    int
 	notice        string // a line in the footer's place until the next key
+	apiWarning    string // a line under the header while the server's API version differs
 	quitting      bool
 	opening       string // the conversation to open once the list is in
 	takingBack    bool   // a take back is in flight
@@ -177,9 +181,10 @@ func New(o Options) *App {
 	}
 }
 
-// Init loads the list and the workspaces' names.
+// Init loads the list, the workspaces' names, and the server's API
+// version.
 func (a *App) Init() tea.Cmd {
-	return tea.Batch(a.poll(), a.fetchNames())
+	return tea.Batch(a.poll(), a.fetchNames(), a.checkVersion())
 }
 
 // Update handles one message.
@@ -198,6 +203,10 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		cmd = a.gotPage(msg)
 	case namesMsg:
 		cmd = a.gotNames(msg)
+	case versionMsg:
+		a.gotVersion(msg)
+	case openedMsg:
+		cmd = a.gotOpened(msg)
 	case browsedMsg:
 		a.gotBrowsed(msg)
 	case takeBackMsg:
@@ -370,6 +379,9 @@ func (a *App) bodyHeight() int {
 	if a.filterShown() {
 		h--
 	}
+	if a.apiWarning != "" {
+		h-- // its line under the header
+	}
 	return max(1, h)
 }
 
@@ -388,6 +400,9 @@ func (a *App) View() tea.View {
 		return v
 	}
 	lines := []string{a.header()}
+	if w := a.warningLine(); w != "" {
+		lines = append(lines, w)
+	}
 	switch {
 	case a.dialog != nil:
 		lines = append(lines, a.dialogBody()...)
