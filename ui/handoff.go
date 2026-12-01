@@ -16,6 +16,7 @@ import (
 	"github.com/Loomux/tui/client"
 	"github.com/Loomux/tui/config/keymap"
 	"github.com/Loomux/tui/internal/browser"
+	"github.com/Loomux/tui/ui/conversation"
 )
 
 // takeBackTimeout bounds a take back: the server detaches the holder's
@@ -112,7 +113,7 @@ func (a *App) gotOpened(msg openedMsg) tea.Cmd {
 	case a.signedOut, a.dialog != nil:
 		return nil
 	case a.conv != nil:
-		if a.convID != msg.id {
+		if a.conv.ID() != msg.id {
 			a.notice = fmt.Sprintf("didn't open %q: another conversation is open", clean(msg.id))
 		}
 		return nil
@@ -185,7 +186,7 @@ func (a *App) takeBack() tea.Cmd {
 			return takeBackMsg{who: who, err: err}
 		}
 		msg := takeBackMsg{who: who}
-		for _, t := range heldTasks(conv.Tasks) {
+		for _, t := range conversation.HeldTasks(conv.Tasks) {
 			r, err := api.Release(ctx, t.ID, "")
 			if err != nil {
 				a.keep401(err)
@@ -196,31 +197,6 @@ func (a *App) takeBack() tea.Cmd {
 		}
 		return msg
 	}
-}
-
-// heldTasks are the tasks a take back releases: those with a drive hold,
-// or, from a server that sends no holds (before S6), those in
-// human_takeover. A watch hold isn't taken back.
-func heldTasks(tasks []client.Task) []client.Task {
-	var out []client.Task
-	holds := false
-	for _, t := range tasks {
-		if t.Hold != nil {
-			holds = true
-			if t.Hold.Mode != client.ModeWatch {
-				out = append(out, t)
-			}
-		}
-	}
-	if holds {
-		return out
-	}
-	for _, t := range tasks {
-		if t.Status == client.TaskHumanTakeover {
-			out = append(out, t)
-		}
-	}
-	return out
 }
 
 // gotTakeBack says how the take back went and polls the list at once.

@@ -5,7 +5,8 @@
 // (open.go, package conversation), attaching to a conversation's agent
 // from it (attach.go), and the handoff between clients: o opens a
 // conversation on the web, T takes one back from the terminal driving
-// it, and Options.Open starts on one (loomux open).
+// it, and Options.Open starts on one (loomux open). n starts a new
+// conversation.
 //
 // The list polls GET /conversations?limit=100 every 5 s, counted from the
 // last answer, and at once on Refresh (the design: "right after any
@@ -38,10 +39,10 @@ type API interface {
 	// Version is GET /version, the start-up check of the API version:
 	// it needs no token.
 	Version(ctx context.Context) (*client.Version, error)
-	// What an open conversation asks. A take back asks for one too, and
-	// Release ends its holds.
+	// What an open conversation asks: its messages and stream, a send,
+	// a cancel, and Release, which a take back ends holds with. The
+	// list's take back asks for a conversation too.
 	conversation.API
-	Release(ctx context.Context, taskID, holdID string) (*client.Release, error)
 }
 
 // Options configure the screens.
@@ -109,10 +110,10 @@ type App struct {
 	// so the header can be named once the names come (nameConversation).
 	unlisted   string
 	unlistedWS []string
-	// conv is the conversation shown over the list, while one is open,
-	// and convID its id.
-	conv   *conversation.Model
-	convID string
+	// conv is the conversation shown over the list, while one is open.
+	// Its id is conv.ID(): empty for a new conversation (n) until the
+	// server makes it with the first message, the server's id after.
+	conv *conversation.Model
 
 	poller
 
@@ -250,7 +251,10 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			cmd = a.listKey(msg)
 		}
 	case tea.PasteMsg:
-		if a.screen == keymap.FilterScreen {
+		switch {
+		case a.conv != nil:
+			cmd = a.updateConversation(msg)
+		case a.screen == keymap.FilterScreen:
 			cmd = a.typeFilter(msg)
 		}
 	default:
@@ -272,8 +276,7 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 // notYet names the list's actions that later tickets add.
 var notYet = map[keymap.Action]string{
-	keymap.NewConversation: "starting a conversation",
-	keymap.Watch:           "watching",
+	keymap.Watch: "watching",
 }
 
 func (a *App) listKey(msg tea.KeyPressMsg) tea.Cmd {
@@ -315,7 +318,9 @@ func (a *App) listKey(msg tea.KeyPressMsg) tea.Cmd {
 		return a.browse()
 	case keymap.TakeBack:
 		return a.takeBack()
-	case keymap.Quit:
+	case keymap.NewConversation:
+		return a.newConversation()
+	case keymap.Quit, keymap.Exit:
 		a.quitting = true
 		return tea.Quit
 	default:
@@ -359,7 +364,7 @@ func (a *App) helpKey(msg tea.KeyPressMsg) tea.Cmd {
 	switch act {
 	case keymap.Back, keymap.Help:
 		a.screen = keymap.ListScreen
-	case keymap.Quit:
+	case keymap.Quit, keymap.Exit:
 		a.quitting = true
 		return tea.Quit
 	case keymap.Up:

@@ -32,9 +32,9 @@
 
 
 
-
-
 ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
  ◐ running          claude-code                                                                                   12:08
  ▲ needs attention  codex  Bash command                                                                           12:06
- esc back  p transcript  k/j scroll  q quit
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+> i writes a message
+ i write  x cancel  esc back  p transcript  q quit  k/j scroll

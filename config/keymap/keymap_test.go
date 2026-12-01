@@ -35,6 +35,9 @@ func TestDefaults(t *testing.T) {
 		Reply:           {"r"},
 		NextGroup:       {"tab"},
 		Apply:           {"enter"},
+		Compose:         {"i"},
+		Quit:            {"q"},
+		Exit:            {"ctrl+c"},
 	}
 	for a, keys := range want {
 		if got := m.Keys(a); !slices.Equal(got, keys) {
@@ -106,6 +109,19 @@ func TestLookup(t *testing.T) {
 		{ListScreen, "T", TakeBack, 0, true},
 		{ConversationScreen, "T", TakeBack, 0, true},
 		{ComposerScreen, "T", "", 0, false},
+		// ctrl+c quits where it cancels nothing (the list and the help)
+		// and cancels the turn in flight on a conversation and in the
+		// composer: one key, an action a screen.
+		{ListScreen, "ctrl+c", Exit, 0, true},
+		{HelpScreen, "ctrl+c", Exit, 0, true},
+		{TranscriptScreen, "ctrl+c", "", 0, false},
+		{ListScreen, "q", Quit, 0, true},
+		{ConversationScreen, "q", Quit, 0, true},
+		// i writes a message on a conversation, and types an i in the
+		// composer.
+		{ConversationScreen, "i", Compose, 0, true},
+		{ComposerScreen, "i", "", 0, false},
+		{ListScreen, "i", "", 0, false},
 	}
 	for _, c := range cases {
 		a, i, ok := m.Lookup(c.screen, c.key)
@@ -384,6 +400,20 @@ func TestHelpComposer(t *testing.T) {
 	for _, w := range []string{"enter", "alt+enter", "esc"} {
 		if !strings.Contains(text, w) {
 			t.Errorf("composer help lacks %q:\n%s", w, text)
+		}
+	}
+}
+
+// quit and exit share the help's line on the screens where both work.
+func TestHelpQuitAndExit(t *testing.T) {
+	m := Default()
+	for _, c := range []struct {
+		s    Screen
+		want string
+	}{{ListScreen, "q/ctrl+c"}, {HelpScreen, "q/ctrl+c"}, {ConversationScreen, "q "}} {
+		text := m.HelpText(c.s)
+		if strings.Count(text, "quit") != 1 || !strings.Contains(text, c.want) {
+			t.Errorf("%s help:\n%s", c.s, text)
 		}
 	}
 }

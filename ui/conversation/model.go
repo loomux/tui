@@ -2,14 +2,17 @@
 // loomux/server, docs/design/tui-client-design.md, "Chat with a live
 // stream"): a conversation's messages, rendered as markdown, kept current
 // by its event stream, with the turn in flight and the status of its
-// tasks, and a task's transcript one key away.
+// tasks, and a task's transcript one key away. Its composer sends a
+// message (composer.go), and a turn in flight can be cancelled.
 //
 // It is one screen of the client, built to be dropped into the root
 // model. The root makes a Model with New, runs the command Init returns,
 // forwards every message to Update while the screen is the one shown
 // (tea.WindowSizeMsg included) and draws View, which is the whole
 // window. The screen asks to be left by sending BackMsg; the root then
-// calls Close. A 401 is reported once as SignedOutMsg.
+// calls Close. A 401 is reported once as SignedOutMsg. A screen made
+// without an ID is a new conversation: it opens on the composer, and the
+// conversation exists once its first message is sent.
 //
 // Like every client of the API it keeps no state of its own: what it
 // shows is what the server said, in a fetch or on the stream.
@@ -47,14 +50,24 @@ type API interface {
 	Conversation(ctx context.Context, id string, page client.Page) (*client.Conversation, error)
 	Transcript(ctx context.Context, taskID string, page client.Page) (*client.Transcript, error)
 	OpenStream(conversationID string) *client.Stream
+	// Send sends the composer's message, CancelDispatch cancels the turn
+	// in flight, and Release (with no hold id) takes a task back from
+	// the terminal driving it.
+	Send(ctx context.Context, m client.SendRequest) (*client.Dispatch, error)
+	CancelDispatch(ctx context.Context, id string) (*client.Cancelled, error)
+	Release(ctx context.Context, taskID, holdID string) (*client.Release, error)
 }
 
 // Options is what a screen is made from.
 type Options struct {
 	// Client is the signed-in client.
 	Client API
-	// ID is the conversation's id.
+	// ID is the conversation's id; empty for a new conversation, which
+	// the server makes with its first message.
 	ID string
+	// WorkspaceHint goes with a new conversation's first message: the
+	// workspace it was started from. The router decides.
+	WorkspaceHint string
 	// Profile names the profile in the header, as the list does.
 	Profile string
 	// Title names the conversation in the header: its workspace, or
@@ -191,6 +204,8 @@ type Model struct {
 
 	help     bool
 	helpBody viewport.Model
+
+	composer
 }
 
 // New returns the screen of conversation o.ID. It does nothing until the
@@ -222,6 +237,7 @@ func New(o Options) *Model {
 		unshown: unshown,
 
 		helpBody: viewport.New(),
+		composer: newComposer(o.WorkspaceHint),
 	}
 	m.open = func(id string) eventStream { return m.api.OpenStream(id) }
 	if m.keys == nil {
@@ -230,7 +246,11 @@ func New(o Options) *Model {
 	if m.now == nil {
 		m.now = time.Now
 	}
-	if m.title == "" {
+	switch {
+	case m.title != "":
+	case m.id == "":
+		m.title = "new conversation"
+	default:
 		m.title = line(m.id)
 		if r := []rune(m.title); len(r) > 8 {
 			m.title = string(r[:8])
@@ -250,11 +270,26 @@ func (m *Model) SetTitle(title string) {
 	}
 }
 
-// Init fetches the conversation and opens its stream. It also asks the
-// terminal for its background colour, which chooses the markdown style.
+// ID is the conversation's id: empty for a new conversation until its
+// first message has been sent.
+func (m *Model) ID() string { return m.id }
+
+// Init fetches the conversation and opens its stream; a new conversation
+// opens on the composer instead. It also asks the terminal for its
+// background colour, which chooses the markdown style.
 func (m *Model) Init() tea.Cmd {
+	m.updateComposer()
+	if m.id == "" {
+		m.loaded = true // nothing to load until the first message is sent
+		return tea.Batch(m.compose(), tea.RequestBackgroundColor)
+	}
+	return tea.Batch(m.start(), tea.RequestBackgroundColor)
+}
+
+// start fetches the conversation and opens its stream.
+func (m *Model) start() tea.Cmd {
 	m.stream = m.open(m.id)
-	return tea.Batch(m.fetch(), m.next(), tea.RequestBackgroundColor)
+	return tea.Batch(m.fetch(), m.next())
 }
 
 // Close ends the stream and the requests in flight. The screen takes no
@@ -291,6 +326,20 @@ func (m *Model) Update(msg tea.Msg) (*Model, tea.Cmd) {
 		m.render()
 	case tea.KeyPressMsg:
 		return m, m.onKey(msg)
+	case tea.PasteMsg:
+		return m, m.onPaste(msg)
+	case sentMsg:
+		if msg.inst == m.inst && !m.signedOut {
+			return m, m.onSent(msg)
+		}
+	case cancelMsg:
+		if msg.inst == m.inst && !m.signedOut {
+			return m, m.onCancelled(msg)
+		}
+	case takenBackMsg:
+		if msg.inst == m.inst && !m.signedOut {
+			return m, m.onTakenBack(msg)
+		}
 	case loadedMsg:
 		if msg.inst == m.inst && !m.signedOut {
 			return m, m.onLoaded(msg)
@@ -324,6 +373,12 @@ func Unauthorized(msg tea.Msg) error {
 	case streamMsg:
 		err = msg.err
 	case turnsMsg:
+		err = msg.err
+	case sentMsg:
+		err = msg.err
+	case cancelMsg:
+		err = msg.err
+	case takenBackMsg:
 		err = msg.err
 	}
 	if client.Unauthorized(err) {
@@ -499,6 +554,7 @@ func (m *Model) onEvent(ev client.StreamEvent) tea.Cmd {
 func (m *Model) signOut(err error) tea.Cmd {
 	m.signedOut = true
 	m.fetching, m.olderFetching = false, false
+	m.signedOutComposer()
 	m.stop()
 	m.render()
 	return func() tea.Msg { return SignedOutMsg{Err: err} }
@@ -510,7 +566,6 @@ var later = map[keymap.Action]string{
 	keymap.Attach:  "attaching",
 	keymap.Watch:   "watching",
 	keymap.Browser: "opening it in the browser",
-	keymap.Cancel:  "cancelling a turn",
 	keymap.Yes:     "answering a prompt",
 	keymap.No:      "answering a prompt",
 	keymap.Choose:  "answering a prompt",
@@ -520,10 +575,14 @@ var later = map[keymap.Action]string{
 func (m *Model) onKey(msg tea.KeyPressMsg) tea.Cmd {
 	m.notice = ""
 	switch {
+	case m.confirming != "":
+		return m.onConfirmKey(msg)
 	case m.help:
 		return m.onHelpKey(msg)
 	case m.tr != nil:
 		return m.onTranscriptKey(msg)
+	case m.composing:
+		return m.onComposerKey(msg)
 	}
 	action, _, ok := m.keys.Lookup(keymap.ConversationScreen, msg.String())
 	if !ok {
@@ -547,6 +606,12 @@ func (m *Model) onKey(msg tea.KeyPressMsg) tea.Cmd {
 		m.openHelp()
 	case keymap.Transcript:
 		return m.openTranscript()
+	case keymap.Compose:
+		return m.compose()
+	case keymap.Cancel:
+		m.askCancel()
+	case keymap.TakeBack:
+		return m.takeBack()
 	default:
 		if what, ok := later[action]; ok {
 			m.notice = what + " isn't in this version yet"
@@ -573,7 +638,7 @@ func (m *Model) onHelpKey(msg tea.KeyPressMsg) tea.Cmd {
 	switch action {
 	case keymap.Back, keymap.Help:
 		m.help = false
-	case keymap.Quit:
+	case keymap.Quit, keymap.Exit:
 		m.Close()
 		return tea.Quit
 	}

@@ -1,9 +1,9 @@
 package ui
 
 // The conversation opened over the list (package conversation): enter,
-// or loomux open, opens it, and back returns to the list. The list goes
-// on behind it: its polls, and whatever an action of its own has still
-// to answer.
+// or loomux open, opens it, n opens a new one, and back returns to the
+// list. The list goes on behind it: its polls, and whatever an action
+// of its own has still to answer.
 
 import (
 	"strings"
@@ -33,16 +33,55 @@ func (a *App) openConversation() tea.Cmd {
 // may name one the newest page doesn't have (handoff.go fetches it
 // first), and the screen fetches it too.
 func (a *App) openByID(id, title string) tea.Cmd {
+	return a.showConversation(conversation.Options{ID: id, Title: title})
+}
+
+// newConversation opens a new conversation, on its composer: the server
+// makes it with the first message. Started while the list's filter is a
+// workspace's name, the message says that workspace to the router
+// (workspace_hint), and the router decides.
+func (a *App) newConversation() tea.Cmd {
+	switch {
+	case a.signedOut:
+		return nil
+	case a.starting != nil && !a.starting.cancelled:
+		a.notice = "attaching…"
+		return nil
+	}
+	o := conversation.Options{}
+	if id, name, ok := a.filteredWorkspace(); ok {
+		o.WorkspaceHint, o.Title = id, "new conversation in "+name
+	}
+	return a.showConversation(o)
+}
+
+// filteredWorkspace is the workspace whose name the list's kept filter
+// is, if one is.
+func (a *App) filteredWorkspace() (id, name string, ok bool) {
+	q := strings.TrimSpace(a.home.query)
+	if q == "" {
+		return "", "", false
+	}
+	for id, name := range a.names {
+		if strings.EqualFold(name, q) {
+			return id, name, true
+		}
+	}
+	return "", "", false
+}
+
+// showConversation opens a conversation screen over the list: every
+// way of opening one comes here (a row, loomux open, n). Its window is
+// conversationHeight, the API warning's line left out.
+func (a *App) showConversation(o conversation.Options) tea.Cmd {
 	// The filter's input or the help, opened before the list came in,
 	// doesn't wait under the conversation.
 	a.filter.Blur()
 	a.screen = keymap.ListScreen
-	a.convID = id
-	a.conv = conversation.New(conversation.Options{
-		Client: a.api, ID: id, Profile: a.profile, Title: title,
-		Keys: a.keys, Width: a.width, Height: a.conversationHeight(), Now: a.now,
-		Work: &a.work, Unshown: &a.unshown,
-	})
+	o.Client, o.Profile, o.Keys = a.api, a.profile, a.keys
+	o.Width, o.Height, o.Now = a.width, a.conversationHeight(), a.now
+	o.Work, o.Unshown = &a.work, &a.unshown
+	a.conv = conversation.New(o)
 	return a.conv.Init()
 }
 
@@ -76,18 +115,18 @@ func (a *App) closeConversation() {
 // once it is known: loomux open may open one before the names have come,
 // and a conversation may get its workspace while it is open.
 func (a *App) nameConversation() {
-	if a.conv == nil {
+	if a.conv == nil || a.conv.ID() == "" {
 		return
 	}
 	for _, it := range a.home.items {
-		if it.ConversationID == a.convID {
+		if it.ConversationID == a.conv.ID() {
 			a.conv.SetTitle(it.workspace)
 			return
 		}
 	}
 	// loomux open's conversation is outside the list: its workspaces are
 	// the ones the fetch saw (handoff.go).
-	if a.convID == a.unlisted {
+	if a.conv.ID() == a.unlisted {
 		for _, ws := range a.unlistedWS {
 			if name := a.names[ws]; name != "" {
 				a.conv.SetTitle(name)

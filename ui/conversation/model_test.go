@@ -29,6 +29,15 @@ type fakeAPI struct {
 	convIDs     []string
 	cancelledBy []error // each fetch's context error when it was answered
 	deadlines   []bool  // whether each fetch's context had a deadline
+
+	// The composer's calls (composer_test.go): what each answers, and
+	// what was asked.
+	send     func(client.SendRequest) (*client.Dispatch, error)
+	sends    []client.SendRequest
+	cancel   func(id string) error
+	cancels  []string
+	release  func(taskID string) (*client.Release, error)
+	releases []string
 }
 
 type turnsCall struct {
@@ -48,6 +57,36 @@ func (f *fakeAPI) Conversation(ctx context.Context, id string, p client.Page) (*
 func (f *fakeAPI) Transcript(ctx context.Context, taskID string, p client.Page) (*client.Transcript, error) {
 	f.turnsCalls = append(f.turnsCalls, turnsCall{taskID, p})
 	return f.turns(taskID, p)
+}
+
+func (f *fakeAPI) Send(_ context.Context, m client.SendRequest) (*client.Dispatch, error) {
+	f.sends = append(f.sends, m)
+	if f.send == nil {
+		return nil, errors.New("no send in this test")
+	}
+	return f.send(m)
+}
+
+func (f *fakeAPI) CancelDispatch(_ context.Context, id string) (*client.Cancelled, error) {
+	f.cancels = append(f.cancels, id)
+	if f.cancel == nil {
+		return nil, errors.New("no cancel in this test")
+	}
+	if err := f.cancel(id); err != nil {
+		return nil, err
+	}
+	return &client.Cancelled{DispatchID: id}, nil
+}
+
+func (f *fakeAPI) Release(_ context.Context, taskID, holdID string) (*client.Release, error) {
+	f.releases = append(f.releases, taskID)
+	if holdID != "" {
+		panic("a take back sends no hold id")
+	}
+	if f.release == nil {
+		return nil, errors.New("no release in this test")
+	}
+	return f.release(taskID)
 }
 
 func (f *fakeAPI) OpenStream(string) *client.Stream {
@@ -222,6 +261,9 @@ func press(key string) tea.KeyPressMsg {
 	var k tea.KeyPressMsg
 	if rest, ok := strings.CutPrefix(key, "ctrl+"); ok {
 		k.Mod, key = tea.ModCtrl, rest
+	}
+	if rest, ok := strings.CutPrefix(key, "alt+"); ok {
+		k.Mod, key = k.Mod|tea.ModAlt, rest
 	}
 	if code, ok := namedKeys[key]; ok {
 		k.Code = code
@@ -943,7 +985,7 @@ func TestTheFooterNamesTheKeys(t *testing.T) {
 // they are built, pressing one says so rather than doing nothing.
 func TestAnActionOfALaterTicketSaysItIsNotHereYet(t *testing.T) {
 	for key, what := range map[string]string{
-		"a": "attaching", "w": "watching", "o": "opening it in the browser", "x": "cancelling a turn", "ctrl+c": "cancelling a turn",
+		"a": "attaching", "w": "watching", "o": "opening it in the browser",
 		"y": "answering a prompt", "n": "answering a prompt", "3": "answering a prompt", "r": "replying",
 	} {
 		h := opened(t, fixture())
@@ -1133,15 +1175,19 @@ func TestTheViewFillsTheWindowExactly(t *testing.T) {
 	}
 }
 
-// In a window too short for both, the transcript keeps its lines and the
-// tasks' status lines give way.
+// In a window too short for all, the transcript keeps its lines, the
+// tasks' status lines give way, and then the composer.
 func TestAShortWindowKeepsTheTranscriptOverTheStatusLines(t *testing.T) {
 	h := opened(t, fixture())
-	h.send(tea.WindowSizeMsg{Width: 80, Height: 7})
-	h.has("● awaiting input", "• the timeout")
+	h.send(tea.WindowSizeMsg{Width: 80, Height: 9})
+	h.has("● awaiting input", "• the timeout", "i writes a message")
+
+	h.send(tea.WindowSizeMsg{Width: 80, Height: 8})
+	h.lacks("awaiting input")
+	h.has("• the timeout", "i writes a message")
 
 	h.send(tea.WindowSizeMsg{Width: 80, Height: 6})
-	h.lacks("awaiting input")
+	h.lacks("awaiting input", "i writes a message")
 	h.has("• the", "retry", "• the timeout")
 }
 

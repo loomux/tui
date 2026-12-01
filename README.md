@@ -100,6 +100,10 @@ workspace, the first message and how long ago it last changed.
 - A conversation driven from another terminal shows `⌨ held:` and that
   terminal's name. `T` takes it back: the server detaches that terminal,
   and the task takes messages again.
+- `n` starts a new conversation: see [A conversation](#a-conversation).
+  With the filter kept on a workspace's name, its first message names
+  that workspace to the router, which still decides where it goes.
+- `q` or `ctrl+c` quits.
 - `?` shows the keys in effect.
 
 `loomux open ID` opens that conversation as soon as the first list is
@@ -119,16 +123,28 @@ status of its tasks, kept current by the conversation's event stream.
 The header says `● live` while the stream is connected, and
 `reconnecting…` once it has been down for 5 seconds.
 
+- `i` writes a message in the composer under the transcript: `enter`
+  sends it, `alt+enter` adds a line, and `esc` stops writing and keeps
+  the draft. `n` on the list opens a new conversation on the composer;
+  the server makes it with the first message.
+- A send that fails keeps the message. `enter` sends it again with the
+  same `Idempotency-Key`, so a send that did reach the server isn't run
+  twice; an edited message is a new one. While a turn is in flight the
+  server takes no other message: the screen shows that turn and keeps
+  yours to send once it ends.
+- `x` (or `ctrl+c`, also while writing) cancels the turn in flight, after
+  a `y`.
+- `T` takes the conversation back from the terminal driving it.
 - Scrolling up to the top loads older messages.
 - `p` shows a task's transcript: what was sent to the agent, its answer
   and its pane at the end of each turn.
 - `esc` goes back to the list, which is polled at once, and `q` quits.
+  `ctrl+c` here cancels a turn rather than quitting.
 - `?` shows the keys in effect.
 
-Sending a message, answering a prompt and the list's other actions
-(attach, browser, take back) aren't on this screen yet. When the server
-no longer accepts the token, the conversation closes, and the list says
-to sign in again.
+Answering a prompt and attaching or opening the browser from this screen
+aren't here yet. When the server no longer accepts the token, the
+conversation closes, and the list says to sign in again.
 
 ## Configuration
 
@@ -186,7 +202,9 @@ named key) `shift+` before one. An unknown action, something that isn't
 a key, or two actions with the same key on one screen stops `loomux` at
 start with an error that names them. In the composer and the list's
 filter a key that types text types it, so `send`, `newline`, `cancel`,
-`back` and `apply` each need a `ctrl+`, `alt+` or named key. `choose`'s keys pick options 1, 2, 3… in order. `?` shows the keys
+`back` and `apply` each need a `ctrl+`, `alt+` or named key. `quit`
+and `exit` are both quit: `exit` is `ctrl+c`'s, on the screens where
+`ctrl+c` doesn't cancel a turn. `choose`'s keys pick options 1, 2, 3… in order. `?` shows the keys
 in effect on the current screen.
 
 | Action | Default keys | Screens | What it does |
@@ -213,10 +231,12 @@ in effect on the current screen.
 | `no` | `n` | conversation | answer no |
 | `choose` | `1-9` | conversation | choose an option by its number |
 | `reply` | `r` | conversation | reply with text |
+| `compose` | `i` | conversation | write a message |
 | `send` | `enter` | composer | send |
 | `newline` | `alt+enter` | composer | new line |
 | `help` | `?` | list, conversation, transcript, help | help |
 | `quit` | `q` | list, conversation, transcript, help | quit |
+| `exit` | `ctrl+c` | list, help | quit |
 
 ## Signing in
 
