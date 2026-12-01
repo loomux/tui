@@ -54,12 +54,11 @@ type ConversationSummary struct {
 	WorkspaceID    string    `json:"workspace_id"`
 	UpdatedAt      time.Time `json:"updated_at"`
 
-	// HeldBy, PendingConfirmationID (S6) and Watchers (S10) come with
-	// later server releases than the pinned one, so they aren't in
-	// testdata/uses.txt: they are read when a server sends them and
-	// empty when it doesn't, and nothing relies on them being there.
-	// The ticket that bumps the pin past them adds their lines.
-
+	// HeldBy and PendingConfirmationID are S6's additions to a list row.
+	// Watchers (S10) is in the pinned server's contract but not in
+	// testdata/uses.txt: nothing relies on it yet, and the S10 ticket
+	// adds its line.
+	//
 	// HeldBy is who drives one of the conversation's tasks from a
 	// terminal (its active drive hold), or nil.
 	HeldBy *Holder `json:"held_by"`
@@ -122,10 +121,7 @@ type Task struct {
 	StartedAt     *time.Time `json:"started_at"`
 	CompletedAt   *time.Time `json:"completed_at"`
 
-	// Hold is the task's active drive hold (S6), or nil. It comes with a
-	// later server release than the pinned one, so it isn't in
-	// testdata/uses.txt: it is read when a server sends it and nil when
-	// it doesn't. The ticket that bumps the pin past S6 adds its lines.
+	// Hold is the task's active drive hold (S6), or nil.
 	Hold *Hold `json:"hold"`
 }
 

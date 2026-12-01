@@ -40,8 +40,8 @@ github.com/AzureAD/microsoft-authentication-library-for-go v1.7.2 h1:RHK7bS+HQMs
 github.com/AzureAD/microsoft-authentication-library-for-go v1.7.2/go.mod h1:HKpQxkWaGLJ+D/5H8QRpyQXA1eKjxkFlOMwck5+33Jk=
 github.com/BurntSushi/toml v1.6.0 h1:dRaEfpa2VI55EwlIW72hMRHdWouJeRF7TPYhI+AUQjk=
 github.com/BurntSushi/toml v1.6.0/go.mod h1:ukJfTF/6rtPPRCnwkur4qwRxa8vTRFBF0uk2lLoLwho=
-github.com/Loomux/server v0.3.155 h1:wAv6wfc+qdInjTq2ZBl0SQL6jaFTfEo/1JQcbMcGEcU=
-github.com/Loomux/server v0.3.155/go.mod h1:tmzUDc9MfdiQgXnveoLSI01on8Du//lM71IAgdsF8i0=
+github.com/Loomux/server v0.4.3 h1:En7x05SliZUxIxzalx6AtIFEO7s29TdXJGFRUCFd9ag=
+github.com/Loomux/server v0.4.3/go.mod h1:tmzUDc9MfdiQgXnveoLSI01on8Du//lM71IAgdsF8i0=
 github.com/alecthomas/assert/v2 v2.7.0 h1:QtqSACNS3tF7oasA8CU6A6sXZSBDqnm7RfpLl9bZqbE=
 github.com/alecthomas/assert/v2 v2.7.0/go.mod h1:Bze95FyfUr7x34QZrjL+XP+0qgp/zg8yS+TtBj1WA3k=
 github.com/alecthomas/chroma/v2 v2.14.0 h1:R3+wzpnUArGcQz7fCETQBzO5n9IMNi13iIs46aU4V9E=
