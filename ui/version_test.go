@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 
+	tea "charm.land/bubbletea/v2"
+
 	"github.com/Loomux/tui/client"
 )
 
@@ -58,23 +60,37 @@ func TestVersionMismatchWarns(t *testing.T) {
 	warningFits(t, h, 24, "filter")
 }
 
-// At the smallest window, with a filter kept and the cursor on the
-// bottom row, the warning's line still doesn't push the footer off.
+// At the smallest window, with a filter kept that leaves more rows than
+// the body has lines, and the cursor on the bottom row, the warning's
+// line still doesn't push the footer off, nor the cursor's row: the
+// list scrolls to it.
 func TestWarningPaysForItsLine(t *testing.T) {
 	api := openable()
 	api.version = &client.Version{APIVersion: "v2"}
 	h := newHarnessOpts(t, api, 60, 15, Options{})
 	h.flush()
 	h.key("/")
-	h.typed("the")
-	h.key("enter") // keep the filter
-	h.key("G")     // the bottom row
+	h.typed("conv") // every row: more than the 10 lines of the body
+	h.key("enter")  // keep the filter
+	h.key("G")      // the bottom row
 	if f := h.frame(); !strings.Contains(f, "speaks API v2") {
 		t.Fatalf("no API version warning:\n%s", f)
 	}
-	warningFits(t, h, 15, "filter")
-	if h.selected() == "" {
-		t.Error("the cursor isn't on a row")
+	warningFits(t, h, 15, "attach") // a hint only the footer has
+	if h.selected() != "conv-gone" {
+		t.Fatalf("the cursor is on %q, want the bottom row (conv-gone)", h.selected())
+	}
+	if f := h.frame(); strings.Contains(f, "NEEDS YOU") {
+		t.Errorf("the list didn't scroll:\n%s", f)
+	}
+	var row string
+	for _, l := range h.lines() {
+		if strings.HasPrefix(strings.TrimSpace(l), "›") {
+			row = l
+		}
+	}
+	if !strings.Contains(row, "(no message yet)") { // conv-gone's preview
+		t.Errorf("the cursor's row %q isn't conv-gone's:\n%s", row, h.frame())
 	}
 }
 
@@ -114,16 +130,45 @@ func TestVersionEmpty(t *testing.T) {
 }
 
 // The warning is on the conversation screen too, not only the list, and
-// the screen stays the window's height.
+// the screen stays the window's height: the usual order, GET /version
+// answered before the conversation opens, and a resize while both are
+// up.
 func TestVersionMismatchOnTheConversation(t *testing.T) {
 	api := openable()
 	api.version = &client.Version{APIVersion: "v2"}
-	h := handoff(t, api, Options{Open: "conv-done"})
+	h := newHarnessOpts(t, api, 100, 24, Options{Server: server, Open: "conv-done"})
+	for i, m := range h.out {
+		if v, ok := m.(versionMsg); ok {
+			h.out = append(h.out[:i], h.out[i+1:]...)
+			h.send(v) // before the list, so before the conversation opens
+			break
+		}
+	}
+	if h.app.apiWarning == "" || h.app.conv != nil {
+		t.Fatalf("want the warning up before the conversation (warning %q, open %v)", h.app.apiWarning, h.app.conv != nil)
+	}
+	h.flush()
 	h.wantConversation("conv-done", "notes")
 	if f := h.frame(); !strings.Contains(f, "speaks API v2") {
 		t.Errorf("the warning isn't on the conversation:\n%s", f)
 	}
 	warningFits(t, h, 24, "esc back")
+	h.send(tea.WindowSizeMsg{Width: 80, Height: 20})
+	warningFits(t, h, 20, "esc back")
+}
+
+// Enter opens a conversation under a warning that is already up, and it
+// fits too.
+func TestVersionMismatchThenEnter(t *testing.T) {
+	api := openable()
+	api.version = &client.Version{APIVersion: "v2"}
+	h := handoff(t, api, Options{})
+	h.to("conv-await")
+	h.key("enter")
+	h.wantConversation("conv-await", "notes")
+	warningFits(t, h, 24, "esc back")
+	h.send(tea.WindowSizeMsg{Width: 70, Height: 16})
+	warningFits(t, h, 16, "esc back")
 }
 
 // A check answered after the conversation opened takes its line then:
