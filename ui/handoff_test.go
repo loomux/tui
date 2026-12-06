@@ -492,6 +492,65 @@ func TestOpenAtStartDoesntReplaceAnOpenConversation(t *testing.T) {
 	}
 }
 
+// A slow fetch for loomux open's conversation that answers while the
+// filter is being typed, or the help is up, is dropped: opening then
+// would take the input away, and give the keys still to come to the
+// conversation (q there quits).
+func TestOpenAtStartDoesntOpenOverTheFilterOrHelp(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		open func(h *harness)
+	}{
+		{"filter", func(h *harness) { h.key("/"); h.typed("co") }},
+		{"help", func(h *harness) { h.key("?") }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			api := openable()
+			api.convs["conv-old"] = &client.Conversation{ConversationID: "conv-old",
+				Tasks:    []client.Task{{ID: "t-old", WorkspaceID: wsNotes}},
+				Messages: []client.Message{{ID: "m-old", Role: client.RoleUser, Content: said("conv-old")}}}
+			h := newHarnessOpts(t, api, 100, 24, Options{Server: server, Open: "conv-old"})
+			page := h.out[0]
+			h.out = h.out[1:]
+			h.send(page) // the fetch's answer waits in h.out
+			var opened tea.Msg
+			for i, m := range h.out {
+				if _, ok := m.(openedMsg); ok {
+					opened = m
+					h.out = append(h.out[:i], h.out[i+1:]...)
+					break
+				}
+			}
+			if opened == nil {
+				t.Fatal("the fetch yielded no openedMsg")
+			}
+			h.flush() // the names and the version
+			tc.open(h)
+			screen := h.app.screen
+			h.send(opened) // late, while the input or the help is up
+			h.flush()
+			if h.app.conv != nil {
+				t.Fatalf("the late answer opened %q over the %s:\n%s", h.app.conv.ID(), tc.name, h.frame())
+			}
+			if h.app.screen != screen {
+				t.Errorf("screen %v, want it left as it was (%v)", h.app.screen, screen)
+			}
+			if f := h.footer(); !strings.Contains(f, `didn't open "conv-old"`) {
+				t.Errorf("footer %q, want it to say the late open was dropped", f)
+			}
+			if tc.name == "filter" {
+				h.typed("nv-q") // q is a letter of the filter, not quit
+				if h.app.quitting {
+					t.Fatal("q quit loomux")
+				}
+				if got := h.app.filter.Value(); got != "conv-q" {
+					t.Errorf("filter %q, want conv-q: the keys went elsewhere", got)
+				}
+			}
+		})
+	}
+}
+
 // A conversation the server doesn't have is named, and the list stays.
 func TestOpenAtStartNotListed(t *testing.T) {
 	h := handoff(t, &fakeAPI{}, Options{Open: "conv-nope"})

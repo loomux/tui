@@ -107,8 +107,9 @@ func (a *App) gotOpened(msg openedMsg) tea.Cmd {
 		return nil
 	}
 	// The fetch can take a request's time: the user may have opened a
-	// conversation, started an attach, or signed out since. What they
-	// chose then wins; the fetch's answer doesn't replace it.
+	// conversation, started an attach, typed a filter, opened the help
+	// or signed out since. What they chose then wins; the fetch's answer
+	// doesn't replace it.
 	switch {
 	case a.signedOut, a.dialog != nil:
 		return nil
@@ -119,6 +120,14 @@ func (a *App) gotOpened(msg openedMsg) tea.Cmd {
 		return nil
 	case a.starting != nil && !a.starting.cancelled:
 		return nil // starting an attach already said so
+	case a.screen == keymap.FilterScreen:
+		// Opening would blur the input, and the keys still to come
+		// would reach the conversation as its own (q quits there).
+		a.notice = fmt.Sprintf("didn't open %q: a filter is being typed", clean(msg.id))
+		return nil
+	case a.screen != keymap.ListScreen:
+		a.notice = fmt.Sprintf("didn't open %q: the help is open", clean(msg.id))
+		return nil
 	}
 	a.unlisted, a.unlistedWS = msg.id, workspaceIDs(msg.conv)
 	return a.openByID(msg.id, a.openedTitle(msg.conv))
