@@ -302,7 +302,7 @@ func samplePage() *client.ConversationPage {
 	held := r("conv-held", client.TaskHumanTakeover, wsHub, "triage the inbox", time.Hour)
 	held.HeldBy = &client.Holder{ClientKind: "tui", ClientLabel: "laptop", Since: t0.Add(-time.Hour)}
 	held.Watchers = 1
-	offer := r("conv-offer", client.TaskCompleted, wsLab, "Create workspace on sc1?", 9*time.Minute)
+	offer := r("conv-offer", client.TaskCompleted, wsLab, "Create workspace on vm1?", 9*time.Minute)
 	offer.PendingConfirmationID = "conf-1"
 	rows := []client.ConversationSummary{
 		r("conv-run", client.TaskRunning, wsWeb, "fix the flaky ConversationPage test that times out on CI every other run", 30*time.Second),

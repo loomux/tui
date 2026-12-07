@@ -1,7 +1,7 @@
  loomux · test                                                                              ● updated 12:00:00   ?=help 
  NEEDS YOU (4) ─────────────────────────────────────────────────────────────────────────────────────────────────────────
 › ▲ needs attention           cc-hub      "Bash command: kubectl rollout restart deploy/api -n demo"                  2m
-  ? offer                     infra-lab   "Create workspace on sc1?"                                                  9m
+  ? offer                     infra-lab   "Create workspace on vm1?"                                                  9m
   ● awaiting input            notes       "draft the release notes for 0.4"                                          25m
   ⌨ held: laptop, 1 watching  cc-hub      "triage the inbox"                                                          1h
  RUNNING (1) ───────────────────────────────────────────────────────────────────────────────────────────────────────────
