@@ -34,10 +34,10 @@ handoff (see below), and the change goes to the design doc through a PR in
 
 ## Status
 
-**Pre-release.** R1 (repository bootstrap) gives the module, `cmd/loomux`
-with only `version`, and the generated server pin. R2 adds CI. R3 adds
-releases (`docs/release.md`): every merge to `main` is a patch
-pre-release, and a person pushes a milestone's `v*` tag. A pull request
+**Pre-release.** What the client does so far is in `README.md` › Status;
+chat arrives ticket by ticket, following the design's build plan. Releases
+(`docs/release.md`): every merge to `main` is a patch pre-release, and a
+person pushes a milestone's `v*` tag. A pull request
 or another branch never publishes.
 
 ## The server pin
