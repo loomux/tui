@@ -610,3 +610,28 @@ func TestANewerPromptUpdateHidesTheCardUntilFetched(t *testing.T) {
 		t.Errorf("sent %+v after the fetch failed", h.api.sends)
 	}
 }
+
+// A message whose answer is lost but whose dispatch was heard of on the
+// stream meanwhile has moved the conversation on: the cards answer.
+func TestATextHeardOfBeforeItsLostAnswerDoesntBlockTheCards(t *testing.T) {
+	h := opened(t, prompted(permission()))
+	h.api.send = lost
+	h.key("i")
+	h.typeText("use kubectl rollout status instead")
+	h.hold()
+	h.key("enter") // the send waits
+	h.api.conv = func(client.Page) (*client.Conversation, error) {
+		c := prompted(permission())
+		c.Tasks[0].UpdatedAt = at(8 * time.Minute)
+		c.Dispatches = append(c.Dispatches, client.Dispatch{DispatchID: "d2", Status: client.DispatchSucceeded, CreatedAt: at(6 * time.Minute)})
+		return c, nil
+	}
+	h.event(dispatchUpdate("d2", client.DispatchRunning, "", ""))
+	h.release() // the send fails without an answer, then the fetch
+	h.says("maybe not sent")
+	h.api.send = queued("d3")
+	h.key("esc", "1")
+	if got := h.lastSend(); got.Message != "1" {
+		t.Errorf("the card's 1 wasn't sent: last send %+v", got)
+	}
+}

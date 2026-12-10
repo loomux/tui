@@ -59,7 +59,10 @@ type composer struct {
 	// arrived (no answer came): the dispatches known when it was sent.
 	// The cards take no answer meanwhile (cards.go).
 	textPending map[string]bool
-	sending     bool
+	// lastKnown is the dispatches known when last was first sent: what
+	// textPending is set to.
+	lastKnown map[string]bool
+	sending   bool
 	// sendErr is why the last send failed, and busyNote that it found a
 	// turn in flight; both until the next send.
 	sendErr  error
@@ -204,6 +207,9 @@ func (m *Model) submit() tea.Cmd {
 		req = *m.last
 	} else {
 		req = client.SendRequest{ConversationID: m.id, Message: text, IdempotencyKey: client.NewIdempotencyKey()}
+		// Taken now, not when an answer fails to come: the message's own
+		// dispatch can be heard of on the stream before then.
+		m.lastKnown = m.st.dispatchIDs()
 		if m.id == "" {
 			req.WorkspaceHint = m.wsHint
 		}
@@ -278,7 +284,7 @@ func (m *Model) onSent(msg sentMsg) tea.Cmd {
 	default:
 		// It may have arrived: sent again, it goes with the same key,
 		// so the server runs it once.
-		m.textPending = m.st.dispatchIDs()
+		m.textPending = m.lastKnown
 		m.sendErr = fmt.Errorf("maybe not sent: %s; %s sends it again, and it can't land twice",
 			clean(msg.err.Error()), m.keyOn(keymap.ComposerScreen, keymap.Send))
 	}
