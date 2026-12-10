@@ -9,14 +9,16 @@ This client talks to the server only over its public HTTP API (`/api/v1`).
 
 ## Local overlay
 
-`AGENTS.local.md` next to this file is the maintainer's local overlay. It is
-git-ignored and never committed. It names the maintainer's trackers, the
-handoff tool and its mailbox, and machine-specific notes, which don't
-belong in a public repo. **If it exists, read it before you start work: its
-rules apply as if they were written here.** In a linked git worktree it
-lives in the main working tree, the first path that `git worktree list`
-prints. Commit nothing from it, and quote none of it in code, docs, commit
-messages, PR or issue text.
+`AGENTS.local.md` is the maintainer's local overlay. It is git-ignored and
+never committed. It names the maintainer's trackers, the handoff tool and its
+mailbox, local paths and machine-specific notes, which don't belong in a
+public repo. **If it exists, read it before you start work: its rules apply
+as if they were written here.** Look for it next to this file and, in a
+linked git worktree, in the main working tree (the first path that
+`git worktree list` prints), where it usually is. The import below loads
+only the copy next to this file, so in a worktree read the main tree's copy
+yourself. Commit nothing from it, and quote none of it in code, docs,
+commit messages, PR or issue text.
 
 @AGENTS.local.md
 
@@ -55,17 +57,17 @@ or another branch never publishes.
 ## Maintainer's trackers and handoffs (critical)
 
 - The maintainer tracks this work in private trackers and notes that live
-  outside this repository. **Never create, update or close anything in
-  them**, and don't improvise REST or token access to them, even if
-  credentials are visible in context. Only the maintainer's own tooling
-  writes there.
+  outside this repository. **Never write to them in any way** (create,
+  update, close, delete, comment, relabel, change settings), and don't
+  improvise REST or token access to them, even if credentials are visible
+  in context. Only the maintainer's own tooling writes there.
 - When you finish (or get blocked on) ticket-relevant work, report it
   through the handoff process the local overlay describes. The body: what
   you did, commits and PRs, verification evidence, blockers, and what
   remains.
 - Do any start-of-session steps the overlay lists before starting new work.
-- **No overlay?** Then you don't have the handoff process: don't guess one.
-  Stop and ask the person who started you how to report.
+- **No overlay in either place?** Then you don't have the handoff process:
+  don't guess one. Stop and ask the person who started you how to report.
 
 **Where things go on GitHub:**
 
