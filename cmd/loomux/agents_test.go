@@ -217,14 +217,38 @@ func TestAgentsSignInClosed(t *testing.T) {
 }
 
 func TestAgentsSignInStillWaiting(t *testing.T) {
-	s, _ := serveAgents(t, []string{"probe-waiting"}, []string{"signin-opened"})
+	_, _ = serveAgents(t, []string{"probe-waiting"}, []string{"signin-opened"})
+	// Whether a probe fits in the wait depends on the machine's speed, so
+	// only the report is checked here; the other wait tests count probes.
 	code, out, _ := runAgents(t, "sign-in", "--target", "build", "--agent", "claude-code", "--wait", "60ms")
 	if code != 0 {
 		t.Fatalf("exit %d", code)
 	}
 	wantLines(t, out, "\nStill waiting: claude-code on build is logged_out. Check again with `loomux agents --target build --refresh`.\n")
-	if s.probes() == 0 {
-		t.Error("no probe while waiting")
+	if strings.Contains(out, "Signed in") || strings.Contains(out, "Stopped waiting") {
+		t.Errorf("stdout:\n%s", out)
+	}
+}
+
+// --profile (and the other flags) may come before the subcommand or after
+// it, as the usage shows, and before agents itself.
+func TestAgentsProfilePlacement(t *testing.T) {
+	serveAgents(t, []string{"probe-waiting"}, []string{"signin-opened"})
+	for _, args := range [][]string{
+		{"agents", "--profile", "test", "sign-in", "--target", "build", "--agent", "claude-code", "--wait", "0"},
+		{"agents", "sign-in", "--profile", "test", "--target", "build", "--agent", "claude-code", "--wait", "0"},
+		{"--profile", "test", "agents", "sign-in", "--target", "build", "--agent", "claude-code", "--wait", "0"},
+		{"agents", "--target", "build", "sign-in", "--agent", "claude-code", "--wait", "0"},
+	} {
+		var out, errb bytes.Buffer
+		if code := run(args, &out, &errb); code != 0 || !strings.Contains(out.String(), "Loomux opened the sign-in for claude-code on build.") {
+			t.Errorf("%q: exit %d, stdout %q, stderr %q", args, code, out.String(), errb.String())
+		}
+	}
+	// An unknown profile is that profile's error, not a usage error.
+	var out, errb bytes.Buffer
+	if code := run([]string{"agents", "--profile", "nope", "sign-in", "--target", "build", "--agent", "claude-code"}, &out, &errb); code != 1 {
+		t.Errorf("unknown profile: exit %d, stderr %q", code, errb.String())
 	}
 }
 

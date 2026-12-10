@@ -48,13 +48,11 @@ const defaultSignInWait = 3 * time.Minute
 var signInPoll = 5 * time.Second
 
 // agentsMain runs `loomux agents args…` for profile (--profile before
-// the command; one after it wins) and returns the exit status: 0, 1 for a
-// failure, 2 for a usage error.
+// agents; one after it wins) and returns the exit status: 0, 1 for a
+// failure, 2 for a usage error. Flags may come before the subcommand
+// (`loomux agents --profile prod sign-in …`) or after it.
 func agentsMain(profile string, args []string, stdout, stderr io.Writer) int {
 	sub := "status"
-	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
-		sub, args = args[0], args[1:]
-	}
 	fs := flag.NewFlagSet("agents", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	fs.StringVar(&profile, "profile", profile, "")
@@ -63,7 +61,14 @@ func agentsMain(profile string, args []string, stdout, stderr io.Writer) int {
 	agent := fs.String("agent", "", "")
 	restart := fs.Bool("restart", false, "")
 	wait := fs.Duration("wait", defaultSignInWait, "")
-	if err := fs.Parse(args); err != nil || fs.NArg() != 0 {
+	err := fs.Parse(args)
+	if err == nil && fs.NArg() > 0 {
+		// The flag package stops at the first word: the subcommand, whose
+		// own flags follow it.
+		sub = fs.Arg(0)
+		err = fs.Parse(fs.Args()[1:])
+	}
+	if err != nil || fs.NArg() != 0 {
 		fmt.Fprint(stderr, agentsUsage)
 		return 2
 	}
