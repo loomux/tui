@@ -1,0 +1,43 @@
+{
+  "body": {
+    "agent": {
+      "agent_type": "claude-code",
+      "auth": {
+        "expires_at": "2027-01-09T12:00:00Z",
+        "method": "claude.ai",
+        "plan": "max",
+        "problem": {
+          "kind": "expired",
+          "observed_at": "2026-12-10T10:58:59Z"
+        },
+        "sign_in": {
+          "attach_command": "tmux -L loomux-apitest attach -t loomux-signin-claude-code",
+          "attach_commands": [
+            {
+              "argv": [
+                "ssh",
+                "dev@build.example.net",
+                "-t",
+                "tmux -L loomux-apitest attach -t loomux-signin-claude-code"
+              ],
+              "command": "ssh dev@build.example.net -t 'tmux -L loomux-apitest attach -t loomux-signin-claude-code'",
+              "via": "ssh"
+            }
+          ],
+          "capture_command": "tmux -L loomux-apitest capture-pane -p -J -S - -t loomux-signin-claude-code",
+          "started_at": "2026-12-10T11:58:59Z",
+          "tmux_session": "loomux-signin-claude-code"
+        },
+        "state": "expired"
+      },
+      "auth_status": "logged_in",
+      "available": true,
+      "checked_at": "2026-12-10T11:58:59Z",
+      "path": "/usr/local/bin/claude",
+      "version": "2.1.332 (Claude Code)"
+    },
+    "opened": false,
+    "reused": true
+  },
+  "status": 200
+}

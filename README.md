@@ -43,7 +43,7 @@ oldest server a release is built and tested against.
 
 | loomux | Loomux server |
 |---|---|
-| `main` (the next release) | 0.4.3 or later |
+| `main` (the next release) | 0.4.7 or later |
 
 A pin bump updates the `main` row, and cutting a milestone adds a row
 for it ([`docs/release.md`](docs/release.md)).
@@ -384,6 +384,48 @@ used.
 and 1 for anything else. With `--keep-open` it waits for enter after a
 failure, and after `ctrl+c` when the hold couldn't be released, so that a
 window that closes with the command still shows why.
+
+## Signing in an agent
+
+An agent CLI on a machine (Claude Code, Codex) has to be signed in before
+Loomux can run it there. `loomux agents` lists the agent CLIs on the
+server's machines and their sign-in; `loomux agents sign-in` opens an
+agent's own login on a machine and tells you how to finish it. It needs
+server v0.4.7 or later.
+
+```
+$ loomux agents sign-in --target build --agent claude-code
+Loomux opened the sign-in for claude-code on build.
+The login URL, to open or copy without attaching:
+  https://claude.ai/oauth/authorize?code=true&client_id=…
+Attach and finish the login there:
+  ssh: ssh dev@build.example.net -t 'tmux -L loomux attach -t loomux-signin-claude-code'
+  on the machine: tmux -L loomux attach -t loomux-signin-claude-code
+The code won't echo as you type it: paste it once, then press Enter.
+If the login URL scrolls off, print the whole screen on the machine:
+  tmux -L loomux capture-pane -p -J -S - -t loomux-signin-claude-code
+
+Waiting up to 3m0s for the sign-in to finish; attach in another terminal (ctrl+c to stop waiting).
+
+Signed in: claude-code on build is logged_in now.
+```
+
+- **Loomux never signs in for you.** The server runs the CLI's own login
+  (`claude auth login`, `codex login --device-auth`) in a tmux session on
+  the machine. You open the login URL, approve in the browser, attach in
+  another terminal and paste the code there. It doesn't echo as you type.
+- **The login URL** is in this answer only. The server reads it from the
+  sign-in screen and never stores or logs it, and neither does `loomux`.
+  When it couldn't be read, or the screen is too narrow and the URL
+  scrolled off, the capture command prints the whole screen again.
+- **The wait** re-checks the agent every 5 seconds and says when it is
+  signed in, when the sign-in failed or its session closed (exit 1), or
+  that it is still waiting after `--wait` (3 minutes; `--wait 0` doesn't
+  wait).
+- **Already signed in** opens nothing. `--restart` opens a fresh sign-in
+  anyway (another account), or replaces one that's stuck.
+- `loomux agents` shows what the last check found, and `--refresh`
+  checks again. `--target NAME|ID` picks one machine.
 
 ## License
 

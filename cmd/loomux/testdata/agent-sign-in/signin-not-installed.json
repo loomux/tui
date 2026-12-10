@@ -1,0 +1,7 @@
+{
+  "body": {
+    "code": "agent_unavailable",
+    "error": "the agent's CLI isn't installed on this target"
+  },
+  "status": 409
+}

@@ -1,0 +1,26 @@
+{
+  "body": {
+    "agent": {
+      "agent_type": "claude-code",
+      "auth": {
+        "sign_in": {
+          "attach_command": "tmux -L loomux-apitest attach -t loomux-signin-claude-code",
+          "attach_commands": [],
+          "capture_command": "tmux -L loomux-apitest capture-pane -p -J -S - -t loomux-signin-claude-code",
+          "login_url": "https://claude.ai/oauth/authorize?code=true&client_id=00000000-0000-4000-8000-000000000000&response_type=code&redirect_uri=https%3A%2F%2Fplatform.claude.com%2Foauth%2Fcode%2Fcallback&scope=user%3Ainference&code_challenge=example-challenge&code_challenge_method=S256&state=example-state",
+          "started_at": "2026-12-10T11:58:59Z",
+          "tmux_session": "loomux-signin-claude-code"
+        },
+        "state": "logged_out"
+      },
+      "auth_status": "logged_out",
+      "available": true,
+      "checked_at": "2026-12-10T11:58:59Z",
+      "path": "/usr/local/bin/claude",
+      "version": "2.1.332 (Claude Code)"
+    },
+    "opened": true,
+    "reused": false
+  },
+  "status": 200
+}

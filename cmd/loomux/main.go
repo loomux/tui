@@ -4,8 +4,9 @@
 // the selected profile, from which a conversation can be opened and its
 // agent attached to, and open ID opens that conversation (the web's "open
 // in terminal"). login and logout sign a profile in and out, version prints
-// the client's version, and attach attaches this terminal to an agent's
-// tmux session under a hold. The other screens come in later tickets.
+// the client's version, attach attaches this terminal to an agent's tmux
+// session under a hold, and agents shows the agent CLIs on the server's
+// machines and signs one in. The other screens come in later tickets.
 package main
 
 import (
@@ -33,6 +34,8 @@ const usage = `usage: loomux [--profile NAME]
        loomux version
        loomux attach [--profile NAME] [--force] [--keep-open] <conversation|task>
        loomux attach [--profile NAME] [--force] [--keep-open] --task ID
+       loomux agents [--profile NAME] [status] [--target NAME|ID] [--refresh]
+       loomux agents [--profile NAME] sign-in --target NAME|ID --agent TYPE [--restart] [--wait DURATION]
 
   (no command)  the list of conversations, on the profile's server
   open ID       conversation ID, over the list (the web's "open in terminal")
@@ -44,6 +47,10 @@ const usage = `usage: loomux [--profile NAME]
                 session, and hand the agent back when you detach. Meanwhile
                 the server knows who is in the pane, and types nothing
                 into it.
+  agents        the agent CLIs on the server's machines and whether they
+                are signed in; agents sign-in opens an agent's own sign-in
+                on a machine, prints the login URL and how to attach, and
+                waits for it to finish (loomux agents --help)
 
   --profile NAME  the config's profile to use (else LOOMUX_PROFILE, else
                   default_profile); LOOMUX_SERVER overrides its server URL
@@ -96,6 +103,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return login(*profile, rest[1:], stdout, stderr)
 	case rest[0] == "logout":
 		return logout(*profile, rest[1:], stdout, stderr)
+	case rest[0] == "agents":
+		return agentsMain(*profile, rest[1:], stdout, stderr)
 	case rest[0] == "open":
 		// --profile may come after open too.
 		ofs := flag.NewFlagSet("open", flag.ContinueOnError)

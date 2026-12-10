@@ -1,0 +1,7 @@
+{
+  "body": {
+    "code": "target_unreachable",
+    "error": "the target couldn't be reached"
+  },
+  "status": 502
+}
