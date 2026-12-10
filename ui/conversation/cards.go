@@ -45,8 +45,8 @@ import (
 var promptKinds = map[string]bool{"permission": true, "question": true, "trust": true}
 
 const (
-	// maxCardText is the most lines a failed-task card gives the reason
-	// and the pane's output: it takes no answer, so nothing is hidden
+	// maxCardText is the most lines a failed-task card gives the pane's
+	// output: it takes no answer, so nothing is hidden
 	// from a decision.
 	maxCardText = 4
 	// confirmationPending is an offer's status while it waits for a yes.
@@ -325,8 +325,9 @@ func (m *Model) failedLines(t client.Task) (head, body []string) {
 		what, hint = agentName(t)+" stopped on an API error", "Send your message again, rephrase it, or ask for a different agent."
 	}
 	head = m.headLines(bad, "✗ "+what, line(t.ErrorClass))
-	// The reason carries the reset time of a usage limit.
-	body = m.cardText(t.FailureReason, 2)
+	// In full: a usage limit's reset time is at its end. It comes first,
+	// so the window cuts the output before it.
+	body = m.cardText(t.FailureReason, 0)
 	if tail := m.cardText(t.OutputTail, maxCardText-1); len(tail) > 0 {
 		body = append(body, bodyIndent+faint.Render("it shows:"))
 		body = append(body, paint(faint, tail)...)

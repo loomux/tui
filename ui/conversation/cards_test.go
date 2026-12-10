@@ -832,3 +832,13 @@ func TestAWholeCardHasAllItsKeys(t *testing.T) {
 		}
 	}
 }
+
+// A usage limit's reason is drawn in full: its reset time is at the end,
+// after names that can be long, and comes before the pane's output.
+func TestAUsageLimitShowsItsResetTime(t *testing.T) {
+	reason := `agent "claude-code" on build-machine-with-a-rather-long-name-in-the-lab hit its usage limit, resets 5pm (Europe/Amsterdam)`
+	c := failed(client.ClassAgentRateLimited, reason, strings.Repeat("a line of the pane\n", 10))
+	h := opened(t, c)
+	h.send(tea.WindowSizeMsg{Width: 60, Height: 15})
+	h.says("resets 5pm (Europe/Amsterdam)")
+}
