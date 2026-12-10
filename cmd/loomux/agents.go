@@ -175,6 +175,7 @@ func agentsStatus(ctx context.Context, c *client.Client, target string, refresh 
 		session       *client.AgentSignInSession
 	}
 	var opens []open
+	var failed []string
 	for _, t := range list {
 		var agents []client.TargetAgent
 		if refresh {
@@ -187,6 +188,7 @@ func agentsStatus(ctx context.Context, c *client.Client, target string, refresh 
 		}
 		if err != nil {
 			fmt.Fprintf(tw, "%s\t-\t%s\t\t\t\t\t\n", t.Name, "error: "+err.Error())
+			failed = append(failed, t.Name)
 			continue
 		}
 		for _, a := range agents {
@@ -222,6 +224,11 @@ func agentsStatus(ctx context.Context, c *client.Client, target string, refresh 
 		}
 		printSignInHelp(stdout, o.session)
 		fmt.Fprintf(stdout, "For the login URL itself: loomux agents sign-in --target %s --agent %s --wait 0\n", o.target, o.agent)
+	}
+	// Every machine's row is printed; one that couldn't be checked still
+	// fails the command, so a script can tell.
+	if len(failed) > 0 {
+		return fmt.Errorf("couldn't check %s: see the table", strings.Join(failed, ", "))
 	}
 	return nil
 }

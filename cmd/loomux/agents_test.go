@@ -356,6 +356,37 @@ func TestAgentsStatus(t *testing.T) {
 	}
 }
 
+// A machine that couldn't be checked is in the table, and fails the
+// command.
+func TestAgentsStatusFailure(t *testing.T) {
+	serveAgents(t, []string{"signin-unreachable"}, nil)
+	code, out, stderr := runAgents(t, "--target", "build", "--refresh")
+	if code != 1 || stderr != "loomux: couldn't check build: see the table\n" {
+		t.Errorf("exit %d, stderr %q", code, stderr)
+	}
+	if r := row(t, out, "-"); r[0] != "build" || r[2] != "error:" {
+		t.Errorf("row = %q", r)
+	}
+}
+
+// The 401 rule holds inside the status and wait loops too: the token is
+// dropped and the command says to sign in again.
+func TestAgentsUnauthorizedInLoops(t *testing.T) {
+	for _, args := range [][]string{
+		{"--refresh"},
+		{"sign-in", "--target", "build", "--agent", "claude-code"},
+	} {
+		serveAgents(t, []string{"401"}, []string{"signin-opened"})
+		code, _, stderr := runAgents(t, args...)
+		if code != 1 || !strings.Contains(stderr, "loomux login") {
+			t.Errorf("%q: exit %d, stderr %q", args, code, stderr)
+		}
+		if code, _, stderr := runAgents(t); code != 1 || !strings.Contains(stderr, "not signed in to profile") {
+			t.Errorf("%q: after the 401, exit %d, stderr %q, want the token gone", args, code, stderr)
+		}
+	}
+}
+
 func TestAgentsUsage(t *testing.T) {
 	serveAgents(t, nil, nil)
 	for _, args := range [][]string{
