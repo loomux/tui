@@ -7,6 +7,19 @@ This client talks to the server only over its public HTTP API (`/api/v1`).
 
 `CLAUDE.md` is a symlink to this file.
 
+## Local overlay
+
+`AGENTS.local.md` next to this file is the maintainer's local overlay. It is
+git-ignored and never committed. It names the maintainer's trackers, the
+handoff tool and its mailbox, and machine-specific notes, which don't
+belong in a public repo. **If it exists, read it before you start work: its
+rules apply as if they were written here.** In a linked git worktree it
+lives in the main working tree, the first path that `git worktree list`
+prints. Commit nothing from it, and quote none of it in code, docs, commit
+messages, PR or issue text.
+
+@AGENTS.local.md
+
 ## Design
 
 The approved design is `docs/design/tui-client-design.md` in
@@ -39,36 +52,20 @@ or another branch never publishes.
 - A cross-repo feature merges in the server first and gets its tag. Then the
   client PR bumps the pin together with the code that uses the new API.
 
-## Cross-workspace boundary (critical)
+## Maintainer's trackers and handoffs (critical)
 
-**This workspace must NEVER write to Vikunja, Plane or Trilium.** Only
-**command-center** is authorized to create, update or close items there.
-That's what keeps labels, dedup, resolution-doc format and Vikunja↔Plane
-reconciliation consistent. Do not improvise REST or token access to those
-systems, even if credentials are visible in context.
-
-**Mechanism: `agent-mailbox`.** This workspace's mailbox name is
-**`loomux-tui`**. When you finish (or get blocked on) ticket-relevant work,
-send a `handoff` to command-center. Run `mailctl.py` from your local
-`agent-mailbox` checkout:
-
-```bash
-python3 <agent-mailbox>/tools/mailctl.py send --from loomux-tui --to command-center \
-    --type handoff --title "short topic" --body-file <file> --tickets LOOM-N
-```
-
-Body: what you did, commits and PRs, verification evidence, blockers, and
-what remains. The full protocol is `RULES.md` in `agent-mailbox`. **Check
-your inbox at the start of every session:**
-
-```bash
-python3 <agent-mailbox>/tools/mailctl.py inbox loomux-tui
-```
-
-Process or archive anything pending before starting new work.
-
-This work maps to Vikunja project **`Loomux`** (id `7`) and Plane project
-**`Loomux`** (identifier `LOOM`).
+- The maintainer tracks this work in private trackers and notes that live
+  outside this repository. **Never create, update or close anything in
+  them**, and don't improvise REST or token access to them, even if
+  credentials are visible in context. Only the maintainer's own tooling
+  writes there.
+- When you finish (or get blocked on) ticket-relevant work, report it
+  through the handoff process the local overlay describes. The body: what
+  you did, commits and PRs, verification evidence, blockers, and what
+  remains.
+- Do any start-of-session steps the overlay lists before starting new work.
+- **No overlay?** Then you don't have the handoff process: don't guess one.
+  Stop and ask the person who started you how to report.
 
 **Where things go on GitHub:**
 
@@ -104,18 +101,13 @@ messages or PR text. Use `example.net` / `example.org` hosts in examples.
 - Standard engineering workflow applies (TDD, etc.). Don't reopen decisions
   the design settled without a concrete reason found while building.
 
-## Go on the shared laptop
-
-Several agent sessions share the development laptop (2026-11-19: 27/29 GiB
-swap), so run every `go` command there bounded, in a clean env with short
-temp paths (`GOWORK=off` unless you use a local `go.work`):
+## Running the tests
 
 ```sh
-mkdir -p "$HOME/.cache/gotmp" "$HOME/.lt"
-env -i HOME="$HOME" PATH="$PATH" GOTMPDIR="$HOME/.cache/gotmp" TMPDIR="$HOME/.lt" \
-    GOTOOLCHAIN=local GOWORK=off GOFLAGS=-p=2 GOMAXPROCS=4 CI=1 go test -race ./...
+CI=1 GOWORK=off go test -race ./...
 ```
 
 - `CI=1` for the test gate: `internal/tmuxtest` (T8) fails without tmux.
-- The full `go test -race ./...` only at the baseline and at the end;
-  never two full suites at once.
+- `GOWORK=off` unless you use a local `go.work`.
+- The local overlay may require a bounded way to run `go` on a shared
+  machine. Use it when it does.
