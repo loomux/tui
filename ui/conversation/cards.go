@@ -18,8 +18,8 @@ package conversation
 //     is the user's to do in the pane, so its action is attach.
 //
 // An answer is a message like the composer's: POST /dispatch with an
-// Idempotency-Key of its own, kept while the same answer to the same card
-// may not have arrived, so pressing the key again sends it once.
+// Idempotency-Key of its own, kept while the same answer may not have
+// arrived, so pressing the key again sends it once.
 
 import (
 	"cmp"
@@ -73,18 +73,6 @@ type card struct {
 	kind  cardKind
 	task  client.Task         // attentionCard, failedCard
 	offer client.Confirmation // offerCard
-}
-
-// id names the card for an answer's key: the same answer to the same card
-// goes again with its key, and to another card with a new one.
-func (c card) id() string {
-	switch c.kind {
-	case attentionCard:
-		return "prompt " + c.task.ID + " " + c.task.UpdatedAt.String()
-	case offerCard:
-		return "offer " + c.offer.ID
-	}
-	return ""
 }
 
 // card is the card the conversation shows at now, as the server would
@@ -155,24 +143,28 @@ func (s *state) sentSince(t time.Time) bool {
 }
 
 // cardLines is the card as drawn, at most limit lines: its first line,
-// then its text, cut from the end, then its keys.
+// its text, cut from the end, a prompt's options, which the text gives
+// way to (the choose keys stand for them), then its keys.
 func (m *Model) cardLines(c card, limit int) []string {
 	if c.kind == noCard || limit < 2 {
 		return nil
 	}
 	var head string
-	var body []string
+	var body, options []string
 	switch c.kind {
 	case attentionCard:
-		head, body = m.attentionLines(c.task)
+		head, body, options = m.attentionLines(c.task)
 	case offerCard:
 		head, body = m.offerLines(c.offer)
 	case failedCard:
 		head, body = m.failedLines(c.task)
 	}
 	keys := " " + strings.Join(m.cardKeys(c), "  ")
-	body = body[:min(len(body), limit-2)]
-	return append(append([]string{head}, body...), keys)
+	room := limit - 2
+	options = options[:min(len(options), room)]
+	body = body[:min(len(body), room-len(options))]
+	lines := append([]string{head}, body...)
+	return append(append(lines, options...), keys)
 }
 
 // cardText is text in a card, wrapped under its first line, at most max
@@ -193,10 +185,11 @@ func agentName(t client.Task) string {
 	return cmp.Or(line(t.AgentType), "the agent")
 }
 
-func (m *Model) attentionLines(t client.Task) (string, []string) {
+// attentionLines is a prompt's card: its first line, its text, and its
+// options.
+func (m *Model) attentionLines(t client.Task) (head string, body, options []string) {
 	a := t.Attention
-	head := " " + needs.Render("▲ "+agentName(t)+" is asking") + faint.Render("  ("+line(a.Kind)+")")
-	var body []string
+	head = " " + needs.Render("▲ "+agentName(t)+" is asking") + faint.Render("  ("+line(a.Kind)+")")
 	if title := line(a.Title); title != "" {
 		body = append(body, bodyIndent+strong.Render(title))
 	}
@@ -209,9 +202,9 @@ func (m *Model) attentionLines(t client.Task) (string, []string) {
 		for i, o := range a.Options {
 			opts[i] = strconv.Itoa(i+1) + ") " + line(o.Label)
 		}
-		body = append(body, indent(bodyIndent, wrap(strings.Join(opts, "   "), m.width-len(bodyIndent)-1))...)
+		options = indent(bodyIndent, wrap(strings.Join(opts, "   "), m.width-len(bodyIndent)-1))
 	}
-	return head, body
+	return head, body, options
 }
 
 // offerHeading is what an offer asks, as the web's card asks it.
@@ -395,18 +388,20 @@ func (m *Model) answerKey(action keymap.Action, i int, key string) tea.Cmd {
 	if c.kind == offerCard {
 		req.ConfirmationID = c.offer.ID
 	}
-	return m.sendAnswer(c.id(), req, key)
+	return m.sendAnswer(req, key)
 }
 
-// sendAnswer sends an answer to the card named for. The same answer to
-// the same card as the last one, while that one may not have arrived,
-// goes again with its key, so it lands once.
-func (m *Model) sendAnswer(forCard string, req client.SendRequest, key string) tea.Cmd {
-	if l := m.lastAnswer; l != nil && l.card == forCard && l.req.Message == req.Message && l.req.ConfirmationID == req.ConfirmationID {
-		req = l.req
+// sendAnswer sends an answer. The same answer as the last one, while that
+// one may not have arrived, goes again with its key, whatever card shows
+// now: if the first did land, the server answers with its dispatch rather
+// than running it twice. A new key there could answer twice; the same
+// one, at worst, answers once and says so (onAnswered).
+func (m *Model) sendAnswer(req client.SendRequest, key string) tea.Cmd {
+	if l := m.lastAnswer; l != nil && l.Message == req.Message && l.ConfirmationID == req.ConfirmationID {
+		req = *l
 	} else {
 		req.IdempotencyKey = client.NewIdempotencyKey()
-		m.lastAnswer = &answer{card: forCard, req: req}
+		m.lastAnswer = &req
 	}
 	m.sending, m.sendErr, m.busyNote = true, nil, ""
 	m.render()
@@ -420,12 +415,6 @@ func (m *Model) sendAnswer(forCard string, req client.SendRequest, key string) t
 		m.keep401(err)
 		return sentMsg{inst: inst, req: req, d: d, err: err, answerKey: key}
 	}
-}
-
-// answer is the last answer sent and the card it answered.
-type answer struct {
-	card string
-	req  client.SendRequest
 }
 
 // attach asks the root to attach to the conversation's agent.
@@ -451,6 +440,11 @@ func (m *Model) onAnswered(msg sentMsg) tea.Cmd {
 		m.follow = true
 		m.st.sent(*msg.d)
 		m.notice = fmt.Sprintf("answered %q", msg.req.Message)
+		if msg.d.Done() {
+			// The key's first send had landed: this is its dispatch, not a
+			// new answer.
+			m.notice = fmt.Sprintf("%q had already been answered; answer again if the card still asks", msg.req.Message)
+		}
 		m.render()
 		return m.fetch()
 	case client.Is(msg.err, client.CodeConversationBusy) && errors.As(msg.err, &busyErr):

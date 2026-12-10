@@ -365,8 +365,12 @@ func TestAnAnswerIsSentOnce(t *testing.T) {
 	}
 }
 
-// A new prompt is a new card: the same answer to it is a new message.
-func TestAnAnswerToANewPromptHasANewKey(t *testing.T) {
+// An answer whose outcome isn't known keeps its key, whatever card shows
+// next: the task changing under it (a later updated_at, the same prompt
+// or another) doesn't make it a new message, which could land twice. If
+// the first had landed, the server answers with its dispatch, and the
+// screen says so.
+func TestAnAnswerKeepsItsKeyUntilItsOutcomeIsKnown(t *testing.T) {
 	h := opened(t, prompted(permission()))
 	h.api.send = func(client.SendRequest) (*client.Dispatch, error) { return nil, errors.New("connection reset") }
 	h.key("1")
@@ -377,9 +381,16 @@ func TestAnAnswerToANewPromptHasANewKey(t *testing.T) {
 		return c, nil
 	}
 	h.event(client.StreamEvent{Type: client.EventMessageAdded, Message: &client.MessageAdded{MessageID: "m9"}})
+	h.api.send = func(client.SendRequest) (*client.Dispatch, error) {
+		return &client.Dispatch{DispatchID: "d2", ConversationID: "conv-1", Status: client.DispatchSucceeded, CreatedAt: at(6 * time.Minute)}, nil
+	}
 	h.key("1")
-	if h.lastSend().IdempotencyKey == first {
-		t.Error("the answer to a new prompt went with the old one's key")
+	if h.lastSend().IdempotencyKey != first {
+		t.Error("the answer went again with a new key after the task changed")
+	}
+	h.says(`"1" had already been answered; answer again if the card still asks`)
+	if h.m.lastAnswer != nil {
+		t.Error("the answer is still kept once its outcome is known")
 	}
 }
 
@@ -456,7 +467,17 @@ func TestCardInAShortWindow(t *testing.T) {
 	if card := h.rowOf("is asking"); card < 1+minBody {
 		t.Errorf("the card is at row %d: the transcript has fewer than %d lines:\n%s", card, minBody, h.screen())
 	}
-	if strings.Contains(h.screen(), "1) Yes") {
-		t.Errorf("the card's text wasn't cut from its end:\n%s", h.screen())
+	if !strings.Contains(h.screen(), "1) Yes") || strings.Contains(h.screen(), "Do you want to proceed?") {
+		t.Errorf("the card's text didn't give way to its options:\n%s", h.screen())
 	}
+}
+
+// A long prompt keeps its options on screen: the keys that choose them
+// never stand for options the card doesn't show.
+func TestALongPromptKeepsItsOptions(t *testing.T) {
+	a := permission()
+	a.Detail = strings.Repeat("a line of a long command\n", 20)
+	h := opened(t, prompted(a))
+	h.send(tea.WindowSizeMsg{Width: 60, Height: 15})
+	h.has("is asking", "1) Yes", "3) No", "1-3 choose")
 }

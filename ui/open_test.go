@@ -444,3 +444,16 @@ func TestPollNamesTheConversation(t *testing.T) {
 		t.Errorf("the names were fetched %d more times: it isn't the poll that named it", n-named)
 	}
 }
+
+// An attach asked from a conversation that has since been left starts
+// nothing: its message can arrive after the screen was left.
+func TestAttachFromALeftConversationIsDropped(t *testing.T) {
+	h := newHarness(t, openable(), 80, 24)
+	h.run(h.app.Init())
+	h.flush()
+	h.send(conversation.AttachMsg{ConversationID: "c1"})
+	h.flush()
+	if h.app.starting != nil || h.app.notice != "" {
+		t.Errorf("an attach started for a conversation not open: notice %q", h.app.notice)
+	}
+}
