@@ -184,8 +184,13 @@ func (m *Model) cardLines(c card, limit int) []string {
 	// Every line is wrapped to the width, so what is counted here is what
 	// is on screen.
 	body = append(body, options...)
-	m.cardWhole = len(head)+len(body)+1 <= limit
+	m.cardWhole = true
 	keys := m.keyLines(c)
+	if len(head)+len(body)+len(keys) > limit {
+		// Cut: its keys say so, in fewer lines.
+		m.cardWhole = false
+		keys = m.keyLines(c)
+	}
 	room := max(limit-len(head)-len(keys), 0)
 	if !m.cardWhole {
 		head = head[:min(len(head), limit-len(keys))]

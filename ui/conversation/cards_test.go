@@ -760,3 +760,75 @@ func TestATypedAnswerToACardCutByTheWindowWaits(t *testing.T) {
 		}
 	}
 }
+
+// A typed message waits while the agent is at a prompt the client hasn't
+// fetched: it would answer it unseen. It goes once the prompt shows.
+func TestATypedMessageWaitsForANewPrompt(t *testing.T) {
+	h := opened(t, prompted(permission()))
+	h.api.send = queued("d2")
+	h.key("r")
+	h.typeText("use kubectl rollout status instead")
+	h.hold()
+	h.event(client.StreamEvent{Type: client.EventTaskUpdate, Task: &client.TaskUpdate{TaskID: "t1", Status: client.TaskNeedsAttention, UpdatedAt: at(8 * time.Minute)}})
+	h.key("enter")
+	h.says("the agent is at a new prompt: answer once it shows")
+	if len(h.api.sends) != 0 {
+		t.Fatalf("sent %+v before the new prompt was fetched", h.api.sends)
+	}
+	h.api.conv = func(client.Page) (*client.Conversation, error) {
+		c := prompted(permission())
+		c.Tasks[0].UpdatedAt = at(8 * time.Minute)
+		return c, nil
+	}
+	h.release()
+	h.has("is asking")
+	h.key("enter")
+	if got := h.lastSend(); got.Message != "use kubectl rollout status instead" {
+		t.Errorf("sent %+v once the prompt showed", got)
+	}
+}
+
+// A yes to the offer the last turn ended on carries its id even once the
+// offer has expired, so the server says so rather than take the yes as a
+// request. After another message, a yes is just a message.
+func TestATypedYesKeepsTheOfferItAnswers(t *testing.T) {
+	for name, want := range map[string]bool{"expired": true, "a message sent since": false} {
+		c := offered()
+		id := c.Confirmations[0].ID
+		if want {
+			c.Confirmations[0].ExpiresAt = at(9 * time.Minute)
+			c.Confirmations[0].Status = "expired"
+		} else {
+			c.Messages = append(c.Messages, userMsg("m3", "d2", "something else", 7*time.Minute))
+			c.Dispatches = append(c.Dispatches, client.Dispatch{DispatchID: "d2", Status: client.DispatchSucceeded, CreatedAt: at(7 * time.Minute)})
+		}
+		h := opened(t, c)
+		h.lacks("Run this command")
+		h.api.send = queued("d3")
+		h.key("i")
+		h.typeText("yes")
+		h.key("enter")
+		if got := h.lastSend(); (got.ConfirmationID == id) != want {
+			t.Errorf("%s: sent %+v, want the offer's id %v", name, got, want)
+		}
+	}
+}
+
+// Whole means every line of it on screen, its keys too when they wrap:
+// at any height a card that answers is drawn in full.
+func TestAWholeCardHasAllItsKeys(t *testing.T) {
+	for height := 15; height <= 40; height++ {
+		h := opened(t, prompted(permission()))
+		h.send(tea.WindowSizeMsg{Width: 50, Height: height})
+		if !h.m.cardWhole {
+			continue
+		}
+		var keys []string
+		for _, l := range h.m.cardShown {
+			keys = append(keys, strings.TrimSpace(ansi.Strip(l)))
+		}
+		if got := strings.Join(keys, " "); !strings.Contains(got, "a attach instead") || !strings.Contains(got, "1-3 choose") {
+			t.Errorf("at 50x%d the card answers but its keys are cut:\n%s", height, strings.Join(h.m.cardShown, "\n"))
+		}
+	}
+}

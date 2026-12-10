@@ -193,7 +193,18 @@ func (m *Model) submit() tea.Cmd {
 		m.notice = "sending…"
 		return nil
 	}
+	// A yes to the offer the last turn ended on carries its id, shown or
+	// not, waiting or not: one the server no longer waits on, or a newer
+	// one, runs nothing, and the yes isn't taken as a request.
 	var confirms string
+	if o, ok := m.st.lastOffer(); ok && confirmsOffer(text, o) {
+		confirms = o.ID
+	}
+	if m.st.promptAwaited() {
+		// The message would answer a prompt not on screen yet.
+		m.notice = "the agent is at a new prompt: answer once it shows"
+		return nil
+	}
 	if c := m.st.card(m.now()); c.kind != noCard {
 		// A card's answer that may have arrived: this message would be
 		// the prompt's next answer beside it.
@@ -201,14 +212,9 @@ func (m *Model) submit() tea.Cmd {
 			m.notice = l.uncertainNote()
 			return nil
 		}
-		// A typed yes answers the offer shown, and only it: one the server
-		// no longer waits on, or a newer one, runs nothing.
-		if c.kind == offerCard && confirmsOffer(text, c.offer) {
-			confirms = c.offer.ID
-		}
 		// Any message answers a prompt, and a yes an offer: nothing is
 		// answered unseen.
-		if (c.kind == attentionCard || confirms != "") && (len(m.cardShown) == 0 || !m.cardWhole) {
+		if (c.kind == attentionCard || (c.kind == offerCard && confirms == c.offer.ID)) && (len(m.cardShown) == 0 || !m.cardWhole) {
 			m.notice = "the window is too short to show what it asks: make it taller to answer"
 			return nil
 		}
