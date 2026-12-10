@@ -9,6 +9,7 @@ import (
 	"time"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/x/ansi"
 
 	"github.com/Loomux/tui/client"
 	"github.com/Loomux/tui/config/keymap"
@@ -666,6 +667,96 @@ func TestACardCutByTheWindowTakesNoAnswer(t *testing.T) {
 		h.key("y")
 		if len(h.api.sends) != 1 {
 			t.Errorf("%s: y sent nothing once the card was whole:\n%s", name, h.screen())
+		}
+	}
+}
+
+// A long title, heading or key line is wrapped, not cut by the window:
+// what the card counts as on screen is.
+func TestLongCardLinesAreWrapped(t *testing.T) {
+	a := permission()
+	a.Title = "Bash command with a title long enough to need more than one line at sixty columns"
+	h := opened(t, prompted(a))
+	h.send(tea.WindowSizeMsg{Width: 60, Height: 40})
+	h.says(a.Title)
+	h.says("1-3 choose y yes n no r reply with text a attach instead")
+	h.key("y")
+	if len(h.api.sends) != 1 {
+		t.Errorf("the whole card answered nothing:\n%s", h.screen())
+	}
+
+	c := offered()
+	c.Confirmations[0].TargetName = "a-machine-with-a-name-long-enough-to-wrap-the-heading"
+	h = opened(t, c)
+	h.send(tea.WindowSizeMsg{Width: 60, Height: 40})
+	// A name without spaces is broken where the window ends: all of it
+	// is on screen.
+	nospace := func(s string) string { return strings.Join(strings.Fields(s), "") }
+	if want := "?Runthiscommandona-machine-with-a-name-long-enough-to-wrap-the-heading?"; !strings.Contains(nospace(h.screen()), want) {
+		t.Errorf("the heading isn't all on screen:\n%s", h.screen())
+	}
+	for _, l := range h.lines() {
+		if ansi.StringWidth(l) > 60 {
+			t.Errorf("a line wider than the window: %q", l)
+		}
+	}
+}
+
+// A yes typed while an offer is shown answers that offer, by its id: one
+// the server no longer waits on, or a newer one, runs nothing. Any other
+// message goes without one, as a message.
+func TestATypedYesAnswersTheOfferShown(t *testing.T) {
+	for text, want := range map[string]bool{"yes": true, " Yes, please! ": true, "run it": true, "Install it": false, "yes but not now": false, "deploy the app": false} {
+		h := opened(t, offered())
+		id := h.m.st.confirmations[0].ID
+		h.api.send = queued("d2")
+		h.key("i")
+		h.typeText(text)
+		h.key("enter")
+		got := h.lastSend()
+		if got.Message != text || (got.ConfirmationID == id) != want || (!want && got.ConfirmationID != "") {
+			t.Errorf("%q sent %+v, want the offer's id %v", text, got, want)
+		}
+	}
+}
+
+// What the composer sends answers a prompt, and a yes an offer: neither
+// goes while the window cuts the card. A message that only declines an
+// offer still goes.
+func TestATypedAnswerToACardCutByTheWindowWaits(t *testing.T) {
+	longPrompt := func() *client.Conversation {
+		a := permission()
+		a.Detail = strings.Repeat("a line of a long command\n", 20)
+		return prompted(a)
+	}
+	longOffer := func() *client.Conversation {
+		c := offered()
+		c.Confirmations[0].Command = strings.Repeat("a long part of the command ", 30)
+		return c
+	}
+	for _, tc := range []struct {
+		name, text string
+		conv       func() *client.Conversation
+		sent       bool
+	}{
+		{"prompt", "use kubectl rollout status instead", longPrompt, false},
+		{"offer yes", "yes", longOffer, false},
+		{"offer other", "deploy the app", longOffer, true},
+	} {
+		h := opened(t, tc.conv())
+		h.api.send = queued("d2")
+		h.key("i")
+		h.typeText(tc.text)
+		h.send(tea.WindowSizeMsg{Width: 60, Height: 15})
+		if h.m.cardWhole {
+			t.Fatalf("%s: the card is whole at 60x15; the test needs it cut:\n%s", tc.name, h.screen())
+		}
+		h.key("enter")
+		if sent := len(h.api.sends) == 1; sent != tc.sent {
+			t.Errorf("%s: sent %v (%+v), want %v", tc.name, sent, h.api.sends, tc.sent)
+		}
+		if !tc.sent {
+			h.says("the window is too short to show what it asks")
 		}
 	}
 }

@@ -193,20 +193,32 @@ func (m *Model) submit() tea.Cmd {
 		m.notice = "sending…"
 		return nil
 	}
-	// A card's answer that may have arrived: this message would be the
-	// prompt's next answer beside it.
+	var confirms string
 	if c := m.st.card(m.now()); c.kind != noCard {
+		// A card's answer that may have arrived: this message would be
+		// the prompt's next answer beside it.
 		if l := m.pendingAnswer(); l != nil && l.card == c.id() {
 			m.notice = l.uncertainNote()
+			return nil
+		}
+		// A typed yes answers the offer shown, and only it: one the server
+		// no longer waits on, or a newer one, runs nothing.
+		if c.kind == offerCard && confirmsOffer(text, c.offer) {
+			confirms = c.offer.ID
+		}
+		// Any message answers a prompt, and a yes an offer: nothing is
+		// answered unseen.
+		if (c.kind == attentionCard || confirms != "") && (len(m.cardShown) == 0 || !m.cardWhole) {
+			m.notice = "the window is too short to show what it asks: make it taller to answer"
 			return nil
 		}
 	}
 	m.textPending = nil
 	var req client.SendRequest
-	if m.last != nil && m.last.Message == text {
+	if m.last != nil && m.last.Message == text && m.last.ConfirmationID == confirms {
 		req = *m.last
 	} else {
-		req = client.SendRequest{ConversationID: m.id, Message: text, IdempotencyKey: client.NewIdempotencyKey()}
+		req = client.SendRequest{ConversationID: m.id, Message: text, ConfirmationID: confirms, IdempotencyKey: client.NewIdempotencyKey()}
 		// Taken now, not when an answer fails to come: the message's own
 		// dispatch can be heard of on the stream before then.
 		m.lastKnown = m.st.dispatchIDs()

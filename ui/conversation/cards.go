@@ -26,11 +26,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
+	"github.com/charmbracelet/x/ansi"
 
 	"github.com/Loomux/tui/attach"
 	"github.com/Loomux/tui/client"
@@ -169,8 +172,7 @@ func (m *Model) cardLines(c card, limit int) []string {
 	if c.kind == noCard || limit < 2 {
 		return nil
 	}
-	var head string
-	var body, options []string
+	var head, body, options []string
 	switch c.kind {
 	case attentionCard:
 		head, body, options = m.attentionLines(c.task)
@@ -179,14 +181,48 @@ func (m *Model) cardLines(c card, limit int) []string {
 	case failedCard:
 		head, body = m.failedLines(c.task)
 	}
-	room := limit - 2
+	// Every line is wrapped to the width, so what is counted here is what
+	// is on screen.
 	body = append(body, options...)
-	m.cardWhole = len(body) <= room
+	m.cardWhole = len(head)+len(body)+1 <= limit
+	keys := m.keyLines(c)
+	room := max(limit-len(head)-len(keys), 0)
 	if !m.cardWhole {
-		body = append(body[:max(room-1, 0)], bodyIndent+faint.Render("… more than fits: a taller window shows it all"))[:room]
+		head = head[:min(len(head), limit-len(keys))]
+		body = append(body[:max(min(len(body), room)-1, 0)], bodyIndent+faint.Render("… more than fits: a taller window shows it all"))[:min(room, len(body)+1)]
 	}
-	keys := " " + strings.Join(m.cardKeys(c), "  ")
-	return append(append([]string{head}, body...), keys)
+	lines := append(append(head, body...), keys...)
+	return lines[:min(len(lines), limit)]
+}
+
+// headLines is a card's first line, text in style and a faint note after
+// it, wrapped when the window is too narrow for one line.
+func (m *Model) headLines(style lipgloss.Style, text, note string) []string {
+	if note != "" {
+		note = "  (" + note + ")"
+	}
+	if ansi.StringWidth(" "+text+note) <= m.width {
+		return []string{" " + style.Render(text) + faint.Render(note)}
+	}
+	return paint(style, indent(" ", wrap(text+note, m.width-1)))
+}
+
+// keyLines are the card's keys, wrapped to the width.
+func (m *Model) keyLines(c card) []string {
+	var lines []string
+	cur := ""
+	for _, k := range m.cardKeys(c) {
+		switch {
+		case cur == "":
+			cur = " " + k
+		case ansi.StringWidth(cur+"  "+k) <= m.width:
+			cur += "  " + k
+		default:
+			lines = append(lines, cur)
+			cur = " " + k
+		}
+	}
+	return append(lines, cur)
 }
 
 // cardText is text in a card, wrapped under its first line, at most max
@@ -209,11 +245,11 @@ func agentName(t client.Task) string {
 
 // attentionLines is a prompt's card: its first line, its text, and its
 // options.
-func (m *Model) attentionLines(t client.Task) (head string, body, options []string) {
+func (m *Model) attentionLines(t client.Task) (head, body, options []string) {
 	a := t.Attention
-	head = " " + needs.Render("▲ "+agentName(t)+" is asking") + faint.Render("  ("+line(a.Kind)+")")
+	head = m.headLines(needs, "▲ "+agentName(t)+" is asking", line(a.Kind))
 	if title := line(a.Title); title != "" {
-		body = append(body, bodyIndent+strong.Render(title))
+		body = append(body, paint(strong, indent(bodyIndent, wrap(title, m.width-len(bodyIndent)-1)))...)
 	}
 	// In full: it can be the command a yes approves.
 	body = append(body, m.cardText(a.Detail, 0)...)
@@ -256,10 +292,10 @@ func offerHeading(c client.Confirmation) string {
 	return "Start this work" + where + "?"
 }
 
-func (m *Model) offerLines(c client.Confirmation) (string, []string) {
-	head := " " + needs.Render("? "+offerHeading(c))
+func (m *Model) offerLines(c client.Confirmation) (head, body []string) {
+	head = m.headLines(needs, "? "+offerHeading(c), "")
 	// In full: it is what a yes runs.
-	body := m.cardText(cmp.Or(c.Command, c.GitRemote), 0)
+	body = m.cardText(cmp.Or(c.Command, c.GitRemote), 0)
 	var about []string
 	if ws := line(c.WorkspaceName); ws != "" {
 		about = append(about, "in "+ws)
@@ -268,12 +304,12 @@ func (m *Model) offerLines(c client.Confirmation) (string, []string) {
 		about = append(about, "waits until "+t)
 	}
 	if len(about) > 0 {
-		body = append(body, bodyIndent+faint.Render(strings.Join(about, " · ")))
+		body = append(body, paint(faint, indent(bodyIndent, wrap(strings.Join(about, " · "), m.width-len(bodyIndent)-1)))...)
 	}
 	return head, body
 }
 
-func (m *Model) failedLines(t client.Task) (string, []string) {
+func (m *Model) failedLines(t client.Task) (head, body []string) {
 	var what, hint string
 	switch t.ErrorClass {
 	case client.ClassLoginRequired:
@@ -283,9 +319,9 @@ func (m *Model) failedLines(t client.Task) (string, []string) {
 	default:
 		what, hint = agentName(t)+" stopped on an API error", "Send your message again, rephrase it, or ask for a different agent."
 	}
-	head := " " + bad.Render("✗ "+what) + faint.Render("  ("+line(t.ErrorClass)+")")
+	head = m.headLines(bad, "✗ "+what, line(t.ErrorClass))
 	// The reason carries the reset time of a usage limit.
-	body := m.cardText(t.FailureReason, 2)
+	body = m.cardText(t.FailureReason, 2)
 	if tail := m.cardText(t.OutputTail, maxCardText-1); len(tail) > 0 {
 		body = append(body, bodyIndent+faint.Render("it shows:"))
 		body = append(body, paint(faint, tail)...)
@@ -558,4 +594,30 @@ func (m *Model) onAnswered(msg sentMsg) tea.Cmd {
 	}
 	m.render()
 	return nil
+}
+
+// confirmsOffer says whether the server takes message as a yes to offer
+// c: a short fixed list, matched against the whole message, as the
+// server's isConfirmation matches it. Anything else declines the offer
+// and goes on as a message.
+func confirmsOffer(message string, c client.Confirmation) bool {
+	msg := strings.TrimRight(strings.ToLower(strings.TrimSpace(message)), ".!")
+	msg = strings.Join(strings.Fields(strings.ReplaceAll(msg, ",", " ")), " ")
+	switch msg {
+	case "y", "yes", "yes please", "yep", "ok", "okay", "confirm", "confirmed", "go ahead", "do it":
+		return true
+	}
+	var words []string
+	switch c.Kind {
+	case "install_agent":
+		a := strings.ToLower(c.AgentType)
+		words = []string{"install", "install it", "yes install", "yes install it", "install " + a, "yes install " + a}
+	case "clone_remote":
+		words = []string{"clone", "clone it", "yes clone it"}
+	case "run_command":
+		words = []string{"run", "run it", "yes run it"}
+	case "create_target":
+		words = []string{"create", "create it", "yes create it"}
+	}
+	return slices.Contains(words, msg)
 }
