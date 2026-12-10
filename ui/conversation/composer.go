@@ -55,7 +55,11 @@ type composer struct {
 	// lastAnswer is the same for a card's answer (cards.go), while it is
 	// the card shown.
 	lastAnswer *answer
-	sending    bool
+	// textPending is set while the composer's last message may have
+	// arrived (no answer came): the dispatches known when it was sent.
+	// The cards take no answer meanwhile (cards.go).
+	textPending map[string]bool
+	sending     bool
 	// sendErr is why the last send failed, and busyNote that it found a
 	// turn in flight; both until the next send.
 	sendErr  error
@@ -186,6 +190,15 @@ func (m *Model) submit() tea.Cmd {
 		m.notice = "sending…"
 		return nil
 	}
+	// A card's answer that may have arrived: this message would be the
+	// prompt's next answer beside it.
+	if c := m.st.card(m.now()); c.kind != noCard {
+		if l := m.pendingAnswer(); l != nil && l.card == c.id() {
+			m.notice = l.uncertainNote()
+			return nil
+		}
+	}
+	m.textPending = nil
 	var req client.SendRequest
 	if m.last != nil && m.last.Message == text {
 		req = *m.last
@@ -223,6 +236,7 @@ func (m *Model) onSent(msg sentMsg) tea.Cmd {
 	switch {
 	case msg.err == nil:
 		m.last = nil
+		m.textPending = nil
 		// Cleared only if it still holds exactly what was sent: an edit made
 		// while the send was in flight, whitespace included, is kept.
 		if m.draft.Value() == msg.req.Message {
@@ -264,6 +278,7 @@ func (m *Model) onSent(msg sentMsg) tea.Cmd {
 	default:
 		// It may have arrived: sent again, it goes with the same key,
 		// so the server runs it once.
+		m.textPending = m.st.dispatchIDs()
 		m.sendErr = fmt.Errorf("maybe not sent: %s; %s sends it again, and it can't land twice",
 			clean(msg.err.Error()), m.keyOn(keymap.ComposerScreen, keymap.Send))
 	}

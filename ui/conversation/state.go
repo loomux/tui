@@ -119,7 +119,9 @@ func (s *state) taskUpdate(u client.TaskUpdate) (refetch bool) {
 	// next prompt) is fetched too: the event doesn't carry it.
 	refetch = t.Status != u.Status || (u.Status == client.TaskNeedsAttention && u.UpdatedAt.After(t.UpdatedAt))
 	t.Status, t.ErrorClass, t.FailureReason, t.UpdatedAt = u.Status, u.ErrorClass, u.FailureReason, u.UpdatedAt
-	if t.Status != client.TaskNeedsAttention {
+	if refetch || t.Status != client.TaskNeedsAttention {
+		// The prompt known may not be the one the task is at now: none
+		// is shown, and none answered, until the fetch brings it.
 		t.Attention = nil
 	}
 	return refetch
@@ -156,6 +158,27 @@ func (s *state) inView(id string) {
 	if id != "" && indexDispatch(s.dispatches, id) < 0 {
 		s.dispatches = append(s.dispatches, client.Dispatch{DispatchID: id})
 	}
+}
+
+// dispatchIDs is the set of the dispatches known.
+func (s *state) dispatchIDs() map[string]bool {
+	ids := make(map[string]bool, len(s.dispatches))
+	for _, d := range s.dispatches {
+		ids[d.DispatchID] = true
+	}
+	return ids
+}
+
+// movedOn reports whether a dispatch not in known has appeared: a message
+// ran since known was taken (a send whose answer was lost, or another
+// client's).
+func (s *state) movedOn(known map[string]bool) bool {
+	for _, d := range s.dispatches {
+		if !known[d.DispatchID] {
+			return true
+		}
+	}
+	return false
 }
 
 // inFlight is the newest turn in flight: its dispatch is queued or

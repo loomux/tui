@@ -423,17 +423,21 @@ func (m *Model) answerKey(action keymap.Action, i int, key string) tea.Cmd {
 // the first. An answer to another card is a new message with a new key:
 // that card is a new question, whatever became of the last answer.
 func (m *Model) sendAnswer(forCard string, req client.SendRequest, key string) tea.Cmd {
-	l := m.lastAnswer
+	if m.pendingText() {
+		m.notice = "your last message may have arrived: " + m.keyOn(keymap.ComposerScreen, keymap.Send) +
+			" in the composer sends it again (it can't land twice); answer once the conversation shows it"
+		return nil
+	}
+	l := m.pendingAnswer()
 	switch {
 	case l != nil && l.card == forCard && l.req.Message == req.Message && l.req.ConfirmationID == req.ConfirmationID:
 		req = l.req
 	case l != nil && l.card == forCard:
-		m.notice = fmt.Sprintf("%q may have arrived: %s sends it again (it can't land twice); wait for the card to change to answer otherwise",
-			l.req.Message, l.key)
+		m.notice = l.uncertainNote()
 		return nil
 	default:
 		req.IdempotencyKey = client.NewIdempotencyKey()
-		m.lastAnswer = &answer{card: forCard, req: req, key: key}
+		m.lastAnswer = &answer{card: forCard, req: req, key: key, known: m.st.dispatchIDs()}
 	}
 	m.sending, m.sendErr, m.busyNote = true, nil, ""
 	m.render()
@@ -450,11 +454,38 @@ func (m *Model) sendAnswer(forCard string, req client.SendRequest, key string) t
 }
 
 // answer is an answer whose outcome isn't known yet: the card it answered,
-// the request, and the key that sent it.
+// the request, the key that sent it, and the dispatches known when it was
+// first sent.
 type answer struct {
-	card string
-	req  client.SendRequest
-	key  string
+	card  string
+	req   client.SendRequest
+	key   string
+	known map[string]bool
+}
+
+func (a *answer) uncertainNote() string {
+	return fmt.Sprintf("%q may have arrived: %s sends it again (it can't land twice); wait for the card to change to answer otherwise",
+		a.req.Message, a.key)
+}
+
+// pendingAnswer is the last answer while its outcome isn't known. Once a
+// message has run since it was sent (its own, or another client's), the
+// conversation has moved on: the agent is at a new prompt even if it asks
+// the same, so the answer is let go.
+func (m *Model) pendingAnswer() *answer {
+	if l := m.lastAnswer; l != nil && m.st.movedOn(l.known) {
+		m.lastAnswer = nil
+	}
+	return m.lastAnswer
+}
+
+// pendingText reports whether the composer's last message may have
+// arrived and the conversation hasn't moved on since.
+func (m *Model) pendingText() bool {
+	if m.textPending != nil && m.st.movedOn(m.textPending) {
+		m.textPending = nil
+	}
+	return m.textPending != nil
 }
 
 // attach asks the root to attach to the conversation's agent.

@@ -524,3 +524,89 @@ func TestALongPromptKeepsItsOptions(t *testing.T) {
 	h.send(tea.WindowSizeMsg{Width: 60, Height: 15})
 	h.has("is asking", "1) Yes", "3) No", "1-3 choose")
 }
+
+// lost answers a send as a connection that drops does: it may have
+// arrived.
+func lost(client.SendRequest) (*client.Dispatch, error) { return nil, errors.New("connection reset") }
+
+// A text reply and a card's key never both go while either may have
+// arrived: each would be the prompt's next answer.
+func TestATextReplyAndACardAnswerDontBothGo(t *testing.T) {
+	// A card's answer first: the composer then sends nothing.
+	h := opened(t, prompted(permission()))
+	h.api.send = lost
+	h.key("1")
+	h.key("r")
+	h.typeText("do it another way")
+	h.key("enter")
+	h.says(`"1" may have arrived: 1 sends it again (it can't land twice)`)
+	if n := len(h.api.sends); n != 1 {
+		t.Fatalf("%d sends, want 1: the text went beside the uncertain answer", n)
+	}
+
+	// A text reply first: the card's keys then send nothing.
+	h = opened(t, prompted(permission()))
+	h.api.send = lost
+	h.key("r")
+	h.typeText("do it another way")
+	h.key("enter", "esc", "1")
+	h.says("your last message may have arrived: enter in the composer sends it again")
+	if n := len(h.api.sends); n != 1 {
+		t.Fatalf("%d sends, want 1: the answer went beside the uncertain text", n)
+	}
+}
+
+// Once a message has run since an uncertain answer (its own, or another
+// client's), the conversation has moved on: the same prompt again is a
+// new one, answered with a new key, and nothing is refused.
+func TestAnAnswerIsLetGoOnceTheConversationMovesOn(t *testing.T) {
+	h := opened(t, prompted(permission()))
+	h.api.send = lost
+	h.key("1")
+	first := h.lastSend().IdempotencyKey
+	h.api.conv = func(client.Page) (*client.Conversation, error) {
+		c := prompted(permission())
+		c.Tasks[0].UpdatedAt = at(8 * time.Minute)
+		c.Messages = append(c.Messages, userMsg("m5", "d5", "1", 6*time.Minute))
+		c.Dispatches = append(c.Dispatches, client.Dispatch{DispatchID: "d5", Status: client.DispatchSucceeded, CreatedAt: at(6 * time.Minute)})
+		return c, nil
+	}
+	h.event(client.StreamEvent{Type: client.EventMessageAdded, Message: &client.MessageAdded{MessageID: "m5"}})
+	h.has("is asking")
+	h.key("2")
+	if got := h.lastSend(); got.Message != "2" || got.IdempotencyKey == first {
+		t.Errorf("sent %+v, want 2 with a new key", got)
+	}
+}
+
+// A newer update of a task at a prompt may be a new prompt: the old card
+// goes until the fetch brings the new one, and stays gone if it fails.
+func TestANewerPromptUpdateHidesTheCardUntilFetched(t *testing.T) {
+	h := opened(t, prompted(permission()))
+	h.hold()
+	h.event(client.StreamEvent{Type: client.EventTaskUpdate, Task: &client.TaskUpdate{TaskID: "t1", Status: client.TaskNeedsAttention, UpdatedAt: at(8 * time.Minute)}})
+	h.lacks("is asking")
+	h.key("1")
+	h.has("nothing to answer")
+	if len(h.api.sends) != 0 {
+		t.Fatalf("sent %+v before the new prompt was fetched", h.api.sends)
+	}
+	a := permission()
+	a.Title = "Edit file"
+	h.api.conv = func(client.Page) (*client.Conversation, error) {
+		c := prompted(a)
+		c.Tasks[0].UpdatedAt = at(8 * time.Minute)
+		return c, nil
+	}
+	h.release()
+	h.has("is asking", "Edit file")
+
+	h = opened(t, prompted(permission()))
+	h.api.conv = func(client.Page) (*client.Conversation, error) { return nil, errors.New("connection reset") }
+	h.event(client.StreamEvent{Type: client.EventTaskUpdate, Task: &client.TaskUpdate{TaskID: "t1", Status: client.TaskNeedsAttention, UpdatedAt: at(8 * time.Minute)}})
+	h.lacks("is asking")
+	h.key("1")
+	if len(h.api.sends) != 0 {
+		t.Errorf("sent %+v after the fetch failed", h.api.sends)
+	}
+}
