@@ -51,6 +51,15 @@ const (
 	// holder's tmux clients couldn't be detached. Nothing changed: try
 	// again.
 	CodeDetachFailed = "detach_failed"
+	// CodeAgentUnavailable: agent sign-in 409, the agent's CLI isn't
+	// installed on the target.
+	CodeAgentUnavailable = "agent_unavailable"
+	// CodeNoSignIn: agent sign-in 422, the agent type has no sign-in to
+	// open.
+	CodeNoSignIn = "no_sign_in"
+	// CodeTargetUnreachable: agent sign-in 502, the target couldn't be
+	// reached.
+	CodeTargetUnreachable = "target_unreachable"
 	// CodeUnsupportedAPIVersion: 404 for a path outside /api/v1.
 	CodeUnsupportedAPIVersion = "unsupported_api_version"
 )

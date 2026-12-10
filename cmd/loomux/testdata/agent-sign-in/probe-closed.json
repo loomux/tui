@@ -1,0 +1,31 @@
+{
+  "body": {
+    "agents": [
+      {
+        "agent_type": "claude-code",
+        "auth": {
+          "state": "logged_out"
+        },
+        "auth_status": "logged_out",
+        "available": true,
+        "checked_at": "2026-12-10T11:58:59Z",
+        "path": "/usr/local/bin/claude",
+        "version": "2.1.332 (Claude Code)"
+      },
+      {
+        "agent_type": "codex",
+        "available": false,
+        "checked_at": "2026-12-10T11:58:59Z"
+      }
+    ],
+    "health": {
+      "disk_free_bytes": 212000000000,
+      "last_probed_at": "2026-12-10T12:00:00Z",
+      "latency_ms": 41,
+      "reachable": true,
+      "status": "healthy",
+      "tmux_version": "3.5a"
+    }
+  },
+  "status": 200
+}

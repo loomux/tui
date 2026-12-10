@@ -1,0 +1,37 @@
+{
+  "body": {
+    "local_targets": true,
+    "targets": [
+      {
+        "agent_args": {},
+        "allow_provision": true,
+        "allow_shell": true,
+        "allowed_agent_types": [],
+        "created_at": "2026-12-10T12:00:00Z",
+        "health": null,
+        "host": "build.example.net",
+        "id": "t-build",
+        "keep_idle_sessions": false,
+        "kind": "remote",
+        "name": "build",
+        "next_step": "test_connection",
+        "permission_mode": "",
+        "pinned_host_keys": [],
+        "plugin": null,
+        "purpose": "",
+        "ready": false,
+        "relay": "",
+        "relay_effective": "full",
+        "require_confirmation": false,
+        "ssh_key": null,
+        "ssh_mode": "config",
+        "ssh_port": 22,
+        "ssh_proxy": "default",
+        "updated_at": "2026-12-10T12:00:00Z",
+        "user": "dev",
+        "workspace_root": ""
+      }
+    ]
+  },
+  "status": 200
+}
