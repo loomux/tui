@@ -224,6 +224,10 @@ func (m *Model) attentionLines(t client.Task) (head string, body, options []stri
 		opts := make([]string, len(a.Options))
 		for i, o := range a.Options {
 			opts[i] = strconv.Itoa(i+1) + ") " + line(o.Label)
+			// As the server's own reply writes an option.
+			if d := line(o.Description); d != "" {
+				opts[i] += " (" + d + ")"
+			}
 		}
 		options = indent(bodyIndent, wrap(strings.Join(opts, "   "), m.width-len(bodyIndent)-1))
 	}
@@ -350,6 +354,11 @@ func (m *Model) answerKey(action keymap.Action, i int, key string) tea.Cmd {
 		return nil
 	}
 	c := m.st.card(m.now())
+	if c.kind != noCard && len(m.cardShown) == 0 {
+		// Nothing is answered unseen.
+		m.notice = "the window is too short to show what it asks: make it taller to answer"
+		return nil
+	}
 	var text string
 	switch c.kind {
 	case attentionCard:

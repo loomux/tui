@@ -635,3 +635,36 @@ func TestATextHeardOfBeforeItsLostAnswerDoesntBlockTheCards(t *testing.T) {
 		t.Errorf("the card's 1 wasn't sent: last send %+v", got)
 	}
 }
+
+// A window too short to draw the card answers nothing: nothing is
+// answered unseen.
+func TestNoAnswerWhenTheCardIsntShown(t *testing.T) {
+	for name, conv := range map[string]func() *client.Conversation{"prompt": func() *client.Conversation { return prompted(permission()) }, "offer": offered} {
+		h := opened(t, conv())
+		h.send(tea.WindowSizeMsg{Width: 60, Height: 8})
+		if len(h.m.cardShown) != 0 {
+			t.Fatalf("%s: the card fits at 60x8; the test needs a shorter window:\n%s", name, h.screen())
+		}
+		h.key("y")
+		h.has("the window is too short to show what it asks")
+		if len(h.api.sends) != 0 {
+			t.Errorf("%s: y sent %+v with the card hidden", name, h.api.sends)
+		}
+		answers(h, conv)
+		h.send(tea.WindowSizeMsg{Width: 80, Height: 24})
+		h.key("y")
+		if len(h.api.sends) != 1 {
+			t.Errorf("%s: y sent nothing once the card was shown", name)
+		}
+	}
+}
+
+// An option's description is drawn after its label, as the server's own
+// reply writes it.
+func TestOptionDescriptions(t *testing.T) {
+	q := &client.Attention{Kind: "question", Question: "Which database?", Options: []client.AttentionOption{
+		{Label: "Postgres", Description: "the cluster's, shared"}, {Label: "SQLite", Description: "a file in the workspace"}}}
+	h := opened(t, prompted(q))
+	h.says("1) Postgres (the cluster's, shared)   2) SQLite (a file in the workspace)")
+	h.has("1-2 choose")
+}
