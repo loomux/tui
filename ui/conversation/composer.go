@@ -52,9 +52,9 @@ type composer struct {
 	// have landed lands once. A send that succeeds, or one the server
 	// says used its key for something else, ends it.
 	last *client.SendRequest
-	// lastAnswer is the same for a card's answer: the same answer sends
-	// it again as it was.
-	lastAnswer *client.SendRequest
+	// lastAnswer is the same for a card's answer (cards.go), while it is
+	// the card shown.
+	lastAnswer *answer
 	sending    bool
 	// sendErr is why the last send failed, and busyNote that it found a
 	// turn in flight; both until the next send.

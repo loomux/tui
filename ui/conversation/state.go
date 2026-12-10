@@ -115,7 +115,9 @@ func (s *state) taskUpdate(u client.TaskUpdate) (refetch bool) {
 	if u.UpdatedAt.Before(t.UpdatedAt) {
 		return false
 	}
-	refetch = t.Status != u.Status
+	// A prompt that changes without a change of status (the agent at its
+	// next prompt) is fetched too: the event doesn't carry it.
+	refetch = t.Status != u.Status || (u.Status == client.TaskNeedsAttention && u.UpdatedAt.After(t.UpdatedAt))
 	t.Status, t.ErrorClass, t.FailureReason, t.UpdatedAt = u.Status, u.ErrorClass, u.FailureReason, u.UpdatedAt
 	if t.Status != client.TaskNeedsAttention {
 		t.Attention = nil

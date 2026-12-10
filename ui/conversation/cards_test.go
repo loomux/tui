@@ -332,8 +332,9 @@ func TestAttachKeyAsksTheRoot(t *testing.T) {
 }
 
 // An answer that may not have arrived goes again with the same key when
-// its key is pressed again; one the server refused, or another answer,
-// gets a new one.
+// its key is pressed again, and another answer to the same card is
+// refused meanwhile: it could land beside the first. One the server
+// refused ends it.
 func TestAnAnswerIsSentOnce(t *testing.T) {
 	h := opened(t, prompted(permission()))
 	h.api.send = func(client.SendRequest) (*client.Dispatch, error) { return nil, errors.New("connection reset") }
@@ -345,31 +346,28 @@ func TestAnAnswerIsSentOnce(t *testing.T) {
 	if again := h.lastSend().IdempotencyKey; again != first {
 		t.Errorf("sent again with key %q, want the first's %q", again, first)
 	}
-	h.key("2")
-	if other := h.lastSend().IdempotencyKey; other == first {
-		t.Error("another answer went with the first's key")
+	for _, other := range []string{"2", "y", "n"} {
+		h.key(other)
+		h.says(`"1" may have arrived: 1 sends it again (it can't land twice)`)
+	}
+	if n := len(h.api.sends); n != 2 {
+		t.Fatalf("%d sends, want 2: another answer went beside the uncertain one", n)
 	}
 
 	h.api.send = func(client.SendRequest) (*client.Dispatch, error) {
 		return nil, &client.Error{Status: http.StatusBadRequest, Code: client.CodeInvalidRequest, Message: "bad message"}
 	}
-	h.key("2")
+	h.key("1")
 	h.has("not answered: bad message")
-	refused := h.lastSend().IdempotencyKey
 	h.key("2")
-	if h.lastSend().IdempotencyKey == refused {
-		t.Error("an answer the server refused went again with its key")
-	}
-	if n := len(h.api.sends); n != 5 {
-		t.Errorf("%d sends, want 5", n)
+	if got := h.lastSend(); got.Message != "2" || got.IdempotencyKey == first {
+		t.Errorf("after the refusal sent %+v, want 2 with a new key", got)
 	}
 }
 
-// An answer whose outcome isn't known keeps its key, whatever card shows
-// next: the task changing under it (a later updated_at, the same prompt
-// or another) doesn't make it a new message, which could land twice. If
-// the first had landed, the server answers with its dispatch, and the
-// screen says so.
+// An answer whose outcome isn't known keeps its key while its card is
+// the one shown, even as the task's updated_at moves; if the first had
+// landed, the server answers with its dispatch, and the screen says so.
 func TestAnAnswerKeepsItsKeyUntilItsOutcomeIsKnown(t *testing.T) {
 	h := opened(t, prompted(permission()))
 	h.api.send = func(client.SendRequest) (*client.Dispatch, error) { return nil, errors.New("connection reset") }
@@ -386,12 +384,57 @@ func TestAnAnswerKeepsItsKeyUntilItsOutcomeIsKnown(t *testing.T) {
 	}
 	h.key("1")
 	if h.lastSend().IdempotencyKey != first {
-		t.Error("the answer went again with a new key after the task changed")
+		t.Error("the answer went again with a new key after the task's updated_at moved")
 	}
 	h.says(`"1" had already been answered; answer again if the card still asks`)
 	if h.m.lastAnswer != nil {
 		t.Error("the answer is still kept once its outcome is known")
 	}
+}
+
+// Another card is a new question: an answer to it is a new message with
+// a new key, whatever became of the last answer, and isn't refused.
+func TestAnAnswerToAnotherCardIsNew(t *testing.T) {
+	h := opened(t, prompted(permission()))
+	h.api.send = func(client.SendRequest) (*client.Dispatch, error) { return nil, errors.New("connection reset") }
+	h.key("1")
+	first := h.lastSend().IdempotencyKey
+	h.api.conv = func(client.Page) (*client.Conversation, error) {
+		a := permission()
+		a.Title, a.Detail = "Edit file", "src/main.go"
+		c := prompted(a)
+		c.Tasks[0].UpdatedAt = at(8 * time.Minute)
+		return c, nil
+	}
+	h.event(client.StreamEvent{Type: client.EventMessageAdded, Message: &client.MessageAdded{MessageID: "m9"}})
+	h.has("Edit file")
+	h.key("2")
+	if got := h.lastSend(); got.Message != "2" || got.IdempotencyKey == first {
+		t.Errorf("sent %+v, want 2 with a new key", got)
+	}
+	h.key("1")
+	if got := h.lastSend(); got.Message != "2" {
+		t.Errorf("a second answer went beside the uncertain 2 on the new card: %+v", got)
+	}
+}
+
+// More options than room: the choose keys stand for none of them.
+func TestOptionsThatDontFit(t *testing.T) {
+	a := permission()
+	for i := 0; i < 6; i++ {
+		a.Options = append(a.Options, client.AttentionOption{Label: "another rather long option label to wrap the line"})
+	}
+	h := opened(t, prompted(a))
+	h.send(tea.WindowSizeMsg{Width: 60, Height: 15})
+	h.has("is asking", "more options than room", "y yes")
+	h.lacks("choose")
+	h.key("1")
+	h.has("the window is too short to show every option")
+	if len(h.api.sends) != 0 {
+		t.Errorf("sent %+v", h.api.sends)
+	}
+	h.send(tea.WindowSizeMsg{Width: 120, Height: 40})
+	h.has("1-9 choose")
 }
 
 // A turn in flight takes the answer's place: it comes into view.

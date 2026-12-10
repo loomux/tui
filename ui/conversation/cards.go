@@ -75,6 +75,24 @@ type card struct {
 	offer client.Confirmation // offerCard
 }
 
+// id names the card an answer is for: a prompt by its task and what it
+// asks (not its updated_at, which moves while the same prompt waits), an
+// offer by its id. Two cards with one id are the same question.
+func (c card) id() string {
+	switch c.kind {
+	case attentionCard:
+		a := c.task.Attention
+		parts := []string{"prompt", c.task.ID, a.Kind, a.Title, a.Detail, a.Question}
+		for _, o := range a.Options {
+			parts = append(parts, o.Label)
+		}
+		return strings.Join(parts, "\x00")
+	case offerCard:
+		return "offer\x00" + c.offer.ID
+	}
+	return ""
+}
+
 // card is the card the conversation shows at now, as the server would
 // read the next message: none while a turn is in flight (the message in
 // flight is the answer); an agent's prompt before an offer, since the
@@ -159,9 +177,14 @@ func (m *Model) cardLines(c card, limit int) []string {
 	case failedCard:
 		head, body = m.failedLines(c.task)
 	}
-	keys := " " + strings.Join(m.cardKeys(c), "  ")
 	room := limit - 2
-	options = options[:min(len(options), room)]
+	// A choose key stands only for an option on screen: when they don't
+	// all fit, none is chosen by its number.
+	m.optionsShown = len(options) <= room
+	if !m.optionsShown {
+		options = append(options[:max(room-1, 0)], bodyIndent+faint.Render("… more options than room: a taller window shows them"))[:room]
+	}
+	keys := " " + strings.Join(m.cardKeys(c), "  ")
 	body = body[:min(len(body), room-len(options))]
 	lines := append([]string{head}, body...)
 	return append(append(lines, options...), keys)
@@ -277,7 +300,7 @@ func (m *Model) cardKeys(c card) []string {
 	switch c.kind {
 	case attentionCard:
 		a := c.task.Attention
-		if n := len(a.Options); n > 0 {
+		if n := len(a.Options); n > 0 && m.optionsShown {
 			if ks := m.keys.Keys(keymap.Choose); len(ks) > 0 {
 				k := ks[0]
 				if last := min(n, len(ks)) - 1; last > 0 {
@@ -343,6 +366,9 @@ func (m *Model) answerKey(action keymap.Action, i int, key string) tea.Cmd {
 		case keymap.Choose:
 			n := i + 1
 			switch {
+			case !m.optionsShown:
+				m.notice = "the window is too short to show every option: make it taller to choose one"
+				return nil
 			case n > len(a.Options):
 				m.notice = fmt.Sprintf("there's no option %d", n)
 				if len(a.Options) > 0 {
@@ -388,20 +414,26 @@ func (m *Model) answerKey(action keymap.Action, i int, key string) tea.Cmd {
 	if c.kind == offerCard {
 		req.ConfirmationID = c.offer.ID
 	}
-	return m.sendAnswer(req, key)
+	return m.sendAnswer(c.id(), req, key)
 }
 
-// sendAnswer sends an answer. The same answer as the last one, while that
-// one may not have arrived, goes again with its key, whatever card shows
-// now: if the first did land, the server answers with its dispatch rather
-// than running it twice. A new key there could answer twice; the same
-// one, at worst, answers once and says so (onAnswered).
-func (m *Model) sendAnswer(req client.SendRequest, key string) tea.Cmd {
-	if l := m.lastAnswer; l != nil && l.Message == req.Message && l.ConfirmationID == req.ConfirmationID {
-		req = *l
-	} else {
+// sendAnswer sends an answer to the card named for. While the last answer
+// to that card may not have arrived, the same answer goes again with its
+// key, so it lands once, and another is refused: it could land beside
+// the first. An answer to another card is a new message with a new key:
+// that card is a new question, whatever became of the last answer.
+func (m *Model) sendAnswer(forCard string, req client.SendRequest, key string) tea.Cmd {
+	l := m.lastAnswer
+	switch {
+	case l != nil && l.card == forCard && l.req.Message == req.Message && l.req.ConfirmationID == req.ConfirmationID:
+		req = l.req
+	case l != nil && l.card == forCard:
+		m.notice = fmt.Sprintf("%q may have arrived: %s sends it again (it can't land twice); wait for the card to change to answer otherwise",
+			l.req.Message, l.key)
+		return nil
+	default:
 		req.IdempotencyKey = client.NewIdempotencyKey()
-		m.lastAnswer = &req
+		m.lastAnswer = &answer{card: forCard, req: req, key: key}
 	}
 	m.sending, m.sendErr, m.busyNote = true, nil, ""
 	m.render()
@@ -415,6 +447,14 @@ func (m *Model) sendAnswer(req client.SendRequest, key string) tea.Cmd {
 		m.keep401(err)
 		return sentMsg{inst: inst, req: req, d: d, err: err, answerKey: key}
 	}
+}
+
+// answer is an answer whose outcome isn't known yet: the card it answered,
+// the request, and the key that sent it.
+type answer struct {
+	card string
+	req  client.SendRequest
+	key  string
 }
 
 // attach asks the root to attach to the conversation's agent.
