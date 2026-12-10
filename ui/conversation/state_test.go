@@ -167,15 +167,25 @@ func TestTaskUpdateChangesTheTaskItNames(t *testing.T) {
 
 // The stream repeats a task's state when it connects, and reports a
 // task that was only touched: neither needs the conversation fetched.
+// (A task at a prompt is the exception: the server can move it to its
+// next prompt without a change of status, TestTaskUpdateFetchesANewPrompt.)
 func TestTaskUpdateWithTheSameStatusNeedsNoFetch(t *testing.T) {
 	var s state
 	c := page(false, "")
 	c.Tasks = []client.Task{{ID: "t1", Status: client.TaskNeedsAttention, Attention: &client.Attention{Title: "Bash command"}, UpdatedAt: at(time.Minute)}}
 	s.applyNewest(c)
 
-	if s.taskUpdate(client.TaskUpdate{TaskID: "t1", Status: client.TaskNeedsAttention, UpdatedAt: at(2 * time.Minute)}) {
-		t.Error("taskUpdate = true though the status didn't change")
+	if s.taskUpdate(client.TaskUpdate{TaskID: "t1", Status: client.TaskNeedsAttention, UpdatedAt: at(time.Minute)}) {
+		t.Error("taskUpdate = true for the state already known")
 	}
+	if s.taskUpdate(client.TaskUpdate{TaskID: "t1", Status: client.TaskNeedsAttention, UpdatedAt: at(2 * time.Minute)}) != true {
+		t.Error("a newer update of a task at a prompt wasn't fetched for its prompt")
+	}
+	s.tasks[0].Status = client.TaskRunning
+	if s.taskUpdate(client.TaskUpdate{TaskID: "t1", Status: client.TaskRunning, UpdatedAt: at(3 * time.Minute)}) {
+		t.Error("taskUpdate = true though a running task's status didn't change")
+	}
+	s.tasks[0].Status, s.tasks[0].Attention, s.tasks[0].UpdatedAt = client.TaskNeedsAttention, &client.Attention{Title: "Bash command"}, at(2*time.Minute)
 	got := s.tasks[0]
 	if !got.UpdatedAt.Equal(at(2 * time.Minute)) {
 		t.Errorf("updated_at = %v, want the event's", got.UpdatedAt)
@@ -409,5 +419,18 @@ func TestTimelineShowsATurnTheStreamEndedBeforeItsMessageIsFetched(t *testing.T)
 	want := []wantItem{{itemMessage, "m1"}, {itemFailed, "d5"}}
 	if got := timelineOf(&s); !slices.Equal(got, want) {
 		t.Errorf("timeline = %v, want %v", got, want)
+	}
+}
+
+// A prompt can change without a change of status: a newer update of a
+// needs_attention task is fetched for its prompt.
+func TestTaskUpdateFetchesANewPrompt(t *testing.T) {
+	s := &state{tasks: []client.Task{{ID: "t1", Status: client.TaskNeedsAttention, UpdatedAt: at(time.Minute),
+		Attention: &client.Attention{Kind: "permission", Title: "first"}}}}
+	if !s.taskUpdate(client.TaskUpdate{TaskID: "t1", Status: client.TaskNeedsAttention, UpdatedAt: at(2 * time.Minute)}) {
+		t.Error("a newer needs_attention update wasn't fetched")
+	}
+	if s.taskUpdate(client.TaskUpdate{TaskID: "t1", Status: client.TaskNeedsAttention, UpdatedAt: at(2 * time.Minute)}) {
+		t.Error("the same update again was fetched")
 	}
 }

@@ -51,8 +51,18 @@ type composer struct {
 	// send sends it again as it was, key and all, so a send that may
 	// have landed lands once. A send that succeeds, or one the server
 	// says used its key for something else, ends it.
-	last    *client.SendRequest
-	sending bool
+	last *client.SendRequest
+	// lastAnswer is the same for a card's answer (cards.go), while it is
+	// the card shown.
+	lastAnswer *answer
+	// textPending is set while the composer's last message may have
+	// arrived (no answer came): the dispatches known when it was sent.
+	// The cards take no answer meanwhile (cards.go).
+	textPending map[string]bool
+	// lastKnown is the dispatches known when last was first sent: what
+	// textPending is set to.
+	lastKnown map[string]bool
+	sending   bool
 	// sendErr is why the last send failed, and busyNote that it found a
 	// turn in flight; both until the next send.
 	sendErr  error
@@ -86,12 +96,14 @@ func newComposer(hint string) composer {
 
 // Messages the composer sends the screen.
 type (
-	// sentMsg is a send's answer.
+	// sentMsg is a send's answer. answerKey is the key that sent a
+	// card's answer (cards.go), and empty for the composer's message.
 	sentMsg struct {
-		inst uint64
-		req  client.SendRequest
-		d    *client.Dispatch
-		err  error
+		inst      uint64
+		req       client.SendRequest
+		d         *client.Dispatch
+		err       error
+		answerKey string
 	}
 	// cancelMsg is a cancel's answer.
 	cancelMsg struct {
@@ -181,11 +193,41 @@ func (m *Model) submit() tea.Cmd {
 		m.notice = "sending…"
 		return nil
 	}
+	// A yes to the offer the last turn ended on carries its id, shown or
+	// not, waiting or not: one the server no longer waits on, or a newer
+	// one, runs nothing, and the yes isn't taken as a request.
+	var confirms string
+	if o, ok := m.st.lastOffer(); ok && confirmsOffer(text, o) {
+		confirms = o.ID
+	}
+	if m.st.promptAwaited() {
+		// The message would answer a prompt not on screen yet.
+		m.notice = "the agent is at a new prompt: answer once it shows"
+		return nil
+	}
+	if c := m.st.card(m.now()); c.kind != noCard {
+		// A card's answer that may have arrived: this message would be
+		// the prompt's next answer beside it.
+		if l := m.pendingAnswer(); l != nil && l.card == c.id() {
+			m.notice = l.uncertainNote()
+			return nil
+		}
+		// Any message answers a prompt, and a yes an offer: nothing is
+		// answered unseen.
+		if (c.kind == attentionCard || (c.kind == offerCard && confirms == c.offer.ID)) && (len(m.cardShown) == 0 || !m.cardWhole) {
+			m.notice = "the window is too short to show what it asks: make it taller to answer"
+			return nil
+		}
+	}
+	m.textPending = nil
 	var req client.SendRequest
-	if m.last != nil && m.last.Message == text {
+	if m.last != nil && m.last.Message == text && m.last.ConfirmationID == confirms {
 		req = *m.last
 	} else {
-		req = client.SendRequest{ConversationID: m.id, Message: text, IdempotencyKey: client.NewIdempotencyKey()}
+		req = client.SendRequest{ConversationID: m.id, Message: text, ConfirmationID: confirms, IdempotencyKey: client.NewIdempotencyKey()}
+		// Taken now, not when an answer fails to come: the message's own
+		// dispatch can be heard of on the stream before then.
+		m.lastKnown = m.st.dispatchIDs()
 		if m.id == "" {
 			req.WorkspaceHint = m.wsHint
 		}
@@ -211,10 +253,14 @@ func (m *Model) onSent(msg sentMsg) tea.Cmd {
 	if client.Unauthorized(msg.err) {
 		return m.signOut(msg.err)
 	}
+	if msg.answerKey != "" {
+		return m.onAnswered(msg)
+	}
 	var busyErr *client.Error
 	switch {
 	case msg.err == nil:
 		m.last = nil
+		m.textPending = nil
 		// Cleared only if it still holds exactly what was sent: an edit made
 		// while the send was in flight, whitespace included, is kept.
 		if m.draft.Value() == msg.req.Message {
@@ -256,6 +302,7 @@ func (m *Model) onSent(msg sentMsg) tea.Cmd {
 	default:
 		// It may have arrived: sent again, it goes with the same key,
 		// so the server runs it once.
+		m.textPending = m.lastKnown
 		m.sendErr = fmt.Errorf("maybe not sent: %s; %s sends it again, and it can't land twice",
 			clean(msg.err.Error()), m.keyOn(keymap.ComposerScreen, keymap.Send))
 	}

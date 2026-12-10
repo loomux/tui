@@ -1,0 +1,40 @@
+ loomux · test · cc-hub                                                                                 ● live   ?=help
+ you · 12:01
+   fix the flaky ConversationPage test
+
+ loomux · 12:03
+   I fixed two things:
+
+   • the  retry  loop
+   • the timeout
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+ ✗ claude-code hit its usage limit  (agent_rate_limited)
+   agent "claude-code" on box-1 hit its usage limit, resets 5pm (Europe/Paris)
+   it shows:
+   ⎿  Claude usage limit reached. Your limit will reset at 5pm (Europe/Paris).
+   Send your message again after the reset, or ask for a different agent.
+ a attach to look at it  i write
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+ ✗ failed           claude-code  agent_rate_limited: agent "claude-code" on box-1 hit its usage limit, resets 5pm (Euro…
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+> i writes a message
+ i write  esc back  p transcript  q quit  k/j scroll

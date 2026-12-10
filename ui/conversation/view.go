@@ -61,6 +61,10 @@ func (m *Model) View() string {
 			lines = append(lines, viewLines(m.tr.body)...)
 		default:
 			lines = append(lines, viewLines(m.body)...)
+			if len(m.cardShown) > 0 {
+				lines = append(lines, faint.Render(strings.Repeat("─", m.width)))
+				lines = append(lines, m.cardShown...)
+			}
 			if len(m.status) > 0 {
 				lines = append(lines, faint.Render(strings.Repeat("─", m.width)))
 				lines = append(lines, m.status...)
@@ -122,6 +126,16 @@ func (m *Model) render() {
 	}
 	m.draft.SetWidth(m.width)
 	m.draft.SetHeight(rows)
+	// The card, under its rule: before the task lines, as it is what to
+	// do, but never at the transcript's fewest lines. Its first line and
+	// its keys stay; its text gives way.
+	m.cardShown, m.cardWhole = nil, false
+	if limit := room - extra - minBody - 1; limit >= 2 {
+		m.cardShown = m.cardLines(m.st.card(m.now()), limit)
+		if len(m.cardShown) > 0 {
+			extra += len(m.cardShown) + 1
+		}
+	}
 	m.status = m.statusLines()
 	if len(m.status) > 0 && room-extra-len(m.status)-1 >= minBody {
 		extra += len(m.status) + 1 // and the rule above them

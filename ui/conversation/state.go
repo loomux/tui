@@ -22,6 +22,9 @@ type state struct {
 	tasks         []client.Task
 	dispatches    []client.Dispatch
 	confirmations []client.Confirmation
+	// awaited are the tasks an event put at a prompt that no fetch has
+	// brought yet: the next message would answer it unseen.
+	awaited map[string]bool
 }
 
 // applyNewest takes a fetch of the newest page. The older messages
@@ -86,11 +89,16 @@ func joinOlder[T any](loaded, older []T, id func(T) string) []T {
 // an earlier state or reopens a dispatch that ended.
 func (s *state) applyRest(c *client.Conversation) {
 	tasks := slices.Clone(c.Tasks)
+	awaited := map[string]bool{}
 	for i, t := range tasks {
 		if j := indexTask(s.tasks, t.ID); j >= 0 && s.tasks[j].UpdatedAt.After(t.UpdatedAt) {
 			tasks[i] = s.tasks[j]
+			if s.awaited[t.ID] {
+				awaited[t.ID] = true
+			}
 		}
 	}
+	s.awaited = awaited
 	dispatches := slices.Clone(c.Dispatches)
 	for i, d := range dispatches {
 		if j := indexDispatch(s.dispatches, d.DispatchID); j >= 0 && s.dispatches[j].Done() && !d.Done() {
@@ -109,18 +117,62 @@ func (s *state) taskUpdate(u client.TaskUpdate) (refetch bool) {
 	if i < 0 {
 		s.tasks = append(s.tasks, client.Task{ID: u.TaskID, WorkspaceID: u.WorkspaceID, Status: u.Status,
 			ErrorClass: u.ErrorClass, FailureReason: u.FailureReason, UpdatedAt: u.UpdatedAt})
+		s.await(u.TaskID, u.Status == client.TaskNeedsAttention)
 		return true
 	}
 	t := &s.tasks[i]
 	if u.UpdatedAt.Before(t.UpdatedAt) {
 		return false
 	}
-	refetch = t.Status != u.Status
+	// A prompt that changes without a change of status (the agent at its
+	// next prompt) is fetched too: the event doesn't carry it.
+	refetch = t.Status != u.Status || (u.Status == client.TaskNeedsAttention && u.UpdatedAt.After(t.UpdatedAt))
 	t.Status, t.ErrorClass, t.FailureReason, t.UpdatedAt = u.Status, u.ErrorClass, u.FailureReason, u.UpdatedAt
-	if t.Status != client.TaskNeedsAttention {
+	if refetch || t.Status != client.TaskNeedsAttention {
+		// The prompt known may not be the one the task is at now: none
+		// is shown, and none answered, until the fetch brings it.
 		t.Attention = nil
 	}
+	s.await(u.TaskID, refetch && t.Status == client.TaskNeedsAttention)
 	return refetch
+}
+
+func (s *state) await(task string, awaited bool) {
+	if !awaited {
+		delete(s.awaited, task)
+		return
+	}
+	if s.awaited == nil {
+		s.awaited = map[string]bool{}
+	}
+	s.awaited[task] = true
+}
+
+// promptAwaited says a task is at a prompt no fetch has brought yet.
+func (s *state) promptAwaited() bool {
+	for _, t := range s.tasks {
+		if s.awaited[t.ID] && t.Status == client.TaskNeedsAttention {
+			return true
+		}
+	}
+	return false
+}
+
+// lastOffer is the offer the conversation's last turn ended on, in any
+// status: the next message is its answer (the server takes it with that
+// message, yes or not), so a yes to it carries its id. None when a
+// message has gone since.
+func (s *state) lastOffer() (client.Confirmation, bool) {
+	var last *client.Confirmation
+	for i := range s.confirmations {
+		if c := &s.confirmations[i]; last == nil || c.CreatedAt.After(last.CreatedAt) {
+			last = c
+		}
+	}
+	if last == nil || s.sentSince(last.CreatedAt) {
+		return client.Confirmation{}, false
+	}
+	return *last, true
 }
 
 // dispatchUpdate applies a dispatch_update event. It reports whether the
@@ -154,6 +206,27 @@ func (s *state) inView(id string) {
 	if id != "" && indexDispatch(s.dispatches, id) < 0 {
 		s.dispatches = append(s.dispatches, client.Dispatch{DispatchID: id})
 	}
+}
+
+// dispatchIDs is the set of the dispatches known.
+func (s *state) dispatchIDs() map[string]bool {
+	ids := make(map[string]bool, len(s.dispatches))
+	for _, d := range s.dispatches {
+		ids[d.DispatchID] = true
+	}
+	return ids
+}
+
+// movedOn reports whether a dispatch not in known has appeared: a message
+// ran since known was taken (a send whose answer was lost, or another
+// client's).
+func (s *state) movedOn(known map[string]bool) bool {
+	for _, d := range s.dispatches {
+		if !known[d.DispatchID] {
+			return true
+		}
+	}
+	return false
 }
 
 // inFlight is the newest turn in flight: its dispatch is queued or

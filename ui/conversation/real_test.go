@@ -319,3 +319,47 @@ func TestScreenPagesBackThroughARealConversation(t *testing.T) {
 	p.typeKeys("g")
 	p.wait([]string{"the very first message", "the first reply"})
 }
+
+// dispatched waits until the server has run n dispatches and returns
+// them.
+func dispatched(t *testing.T, srv *apitest.Server, n int) []apitest.Dispatch {
+	t.Helper()
+	for deadline := time.Now().Add(20 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		if ds := srv.Dispatcher.Dispatches(); len(ds) >= n {
+			return ds
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the server ran %d dispatches, want %d", len(srv.Dispatcher.Dispatches()), n)
+		}
+	}
+}
+
+// The cards against the server: a prompt answered by its option's
+// number, an offer accepted with its id, and a failed task's card from
+// the server's own fields.
+func TestCardsAgainstARealServer(t *testing.T) {
+	srv := apitest.New(t)
+	c := signedIn(t, srv)
+
+	prompt := srv.SeedPrompt("", registry.Attention{})
+	p := run(t, c, prompt.ConversationID)
+	p.wait([]string{"● live", "is asking  (permission)", "rm -rf build/", "1) Yes   2) No", "1-2 choose  y yes  n no"})
+	p.typeKeys("2")
+	if d := dispatched(t, srv, 1)[0]; d.Message != "2" || d.ConversationID != prompt.ConversationID || d.ConfirmationID != "" {
+		t.Errorf("the server ran %+v, want the answer 2 in the prompt's conversation", d)
+	}
+
+	task := srv.SeedConversation("", "restart the web server", "I'd run a command for that.")
+	offer := srv.SeedOffer(registry.Confirmation{ConversationID: task.ConversationID, Command: "systemctl restart nginx", TargetName: "box-1"})
+	p = run(t, c, task.ConversationID)
+	p.wait([]string{"● live", "? Run this command on box-1?", "systemctl restart nginx", "y yes  n no"})
+	p.typeKeys("y")
+	if d := dispatched(t, srv, 2)[1]; d.Message != "yes" || d.ConfirmationID != offer.ID || d.ConversationID != task.ConversationID {
+		t.Errorf("the server ran %+v, want yes to offer %s", d, offer.ID)
+	}
+	p.wait([]string{"yes", "loomux ·", "ok"}, "Run this command")
+
+	gone := srv.SeedFailedTask("", registry.ErrorClassLoginRequired, `agent "claude-code" on apitest isn't signed in`)
+	p = run(t, c, gone.ConversationID)
+	p.wait([]string{"● live", "needs signing in  (login_required)", `isn't signed in`, "a attach to sign in"})
+}

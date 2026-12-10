@@ -149,17 +149,23 @@ func (a *App) conversationHeight() int {
 
 // conversationView is the open conversation's window, the API warning
 // under its header when the server speaks another version, and the
-// list's notice, when there is one, in its footer's place.
+// list's notice, when there is one, in its footer's place. An attach's
+// dialog takes the place of all but the header.
 func (a *App) conversationView() string {
 	view := a.conv.View()
 	if view == "" {
 		return view
 	}
 	lines := strings.Split(view, "\n")
+	if a.dialog != nil && len(lines) > 1 {
+		// An attach's dialog, asked from the conversation, is drawn in its
+		// place, under its header.
+		lines = append(append(lines[:1], a.dialogBody()...), a.dialogFooter())
+	}
 	if w := a.warningLine(); w != "" && len(lines) > 1 {
 		lines = append(lines[:1], append([]string{w}, lines[1:]...)...)
 	}
-	if a.notice != "" {
+	if a.notice != "" && a.dialog == nil {
 		lines[len(lines)-1] = fit(" "+a.notice, a.width)
 	}
 	return strings.Join(lines, "\n")

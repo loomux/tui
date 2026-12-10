@@ -203,6 +203,12 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		cmd = a.updateConversation(tea.WindowSizeMsg{Width: a.width, Height: a.conversationHeight()})
 	case conversation.BackMsg:
 		cmd = a.leaveConversation()
+	case conversation.AttachMsg:
+		// Only from the conversation still open: a key's message can
+		// arrive after the screen it was pressed on was left.
+		if a.conv != nil && a.conv.ID() == msg.ConversationID {
+			cmd = a.startAttachTo(msg.ConversationID, msg.WorkspaceID, "")
+		}
 	case conversation.SignedOutMsg:
 		a.signOut(msg.Err)
 	case pageMsg:

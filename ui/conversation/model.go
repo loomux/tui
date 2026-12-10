@@ -3,14 +3,17 @@
 // stream"): a conversation's messages, rendered as markdown, kept current
 // by its event stream, with the turn in flight and the status of its
 // tasks, and a task's transcript one key away. Its composer sends a
-// message (composer.go), and a turn in flight can be cancelled.
+// message (composer.go), and a turn in flight can be cancelled. A card
+// under the transcript shows what the conversation waits on the user for
+// (an agent's prompt, an offer, a task failed at a sign-in or a limit),
+// with the keys that answer it (cards.go).
 //
 // It is one screen of the client, built to be dropped into the root
 // model. The root makes a Model with New, runs the command Init returns,
 // forwards every message to Update while the screen is the one shown
 // (tea.WindowSizeMsg included) and draws View, which is the whole
 // window. The screen asks to be left by sending BackMsg; the root then
-// calls Close. A 401 is reported once as SignedOutMsg. A screen made
+// calls Close. It asks the root to attach to its agent with AttachMsg. A 401 is reported once as SignedOutMsg. A screen made
 // without an ID is a new conversation: it opens on the composer, and the
 // conversation exists once its first message is sent.
 //
@@ -192,8 +195,13 @@ type Model struct {
 	// message as more arrive.
 	body   viewport.Model
 	follow bool
-	// status is the lines under the transcript: the tasks.
-	status []string
+	// cardShown is the card as drawn, under the transcript; status is
+	// the lines under it: the tasks.
+	cardShown []string
+	// cardWhole says the card drawn is all on screen, so a prompt's or
+	// an offer's keys answer it.
+	cardWhole bool
+	status    []string
 	// notice replaces the footer until the next key.
 	notice string
 
@@ -563,13 +571,8 @@ func (m *Model) signOut(err error) tea.Cmd {
 // later names the actions of this screen that later tickets build, as
 // the notice for one says it.
 var later = map[keymap.Action]string{
-	keymap.Attach:  "attaching",
 	keymap.Watch:   "watching",
 	keymap.Browser: "opening it in the browser",
-	keymap.Yes:     "answering a prompt",
-	keymap.No:      "answering a prompt",
-	keymap.Choose:  "answering a prompt",
-	keymap.Reply:   "replying",
 }
 
 func (m *Model) onKey(msg tea.KeyPressMsg) tea.Cmd {
@@ -584,7 +587,7 @@ func (m *Model) onKey(msg tea.KeyPressMsg) tea.Cmd {
 	case m.composing:
 		return m.onComposerKey(msg)
 	}
-	action, _, ok := m.keys.Lookup(keymap.ConversationScreen, msg.String())
+	action, i, ok := m.keys.Lookup(keymap.ConversationScreen, msg.String())
 	if !ok {
 		return nil
 	}
@@ -612,6 +615,12 @@ func (m *Model) onKey(msg tea.KeyPressMsg) tea.Cmd {
 		m.askCancel()
 	case keymap.TakeBack:
 		return m.takeBack()
+	case keymap.Yes, keymap.No, keymap.Choose, keymap.Reply:
+		cmd := m.answerKey(action, i, msg.String())
+		m.render()
+		return cmd
+	case keymap.Attach:
+		return m.attach()
 	default:
 		if what, ok := later[action]; ok {
 			m.notice = what + " isn't in this version yet"
