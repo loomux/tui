@@ -198,10 +198,10 @@ type Model struct {
 	// cardShown is the card as drawn, under the transcript; status is
 	// the lines under it: the tasks.
 	cardShown []string
-	// optionsShown says every option of the prompt card drawn is on
-	// screen, so its choose keys work.
-	optionsShown bool
-	status       []string
+	// cardWhole says the card drawn is all on screen, so a prompt's or
+	// an offer's keys answer it.
+	cardWhole bool
+	status    []string
 	// notice replaces the footer until the next key.
 	notice string
 

@@ -129,7 +129,7 @@ func (m *Model) render() {
 	// The card, under its rule: before the task lines, as it is what to
 	// do, but never at the transcript's fewest lines. Its first line and
 	// its keys stay; its text gives way.
-	m.cardShown, m.optionsShown = nil, false
+	m.cardShown, m.cardWhole = nil, false
 	if limit := room - extra - minBody - 1; limit >= 2 {
 		m.cardShown = m.cardLines(m.st.card(m.now()), limit)
 		if len(m.cardShown) > 0 {

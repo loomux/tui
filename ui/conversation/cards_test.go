@@ -418,25 +418,6 @@ func TestAnAnswerToAnotherCardIsNew(t *testing.T) {
 	}
 }
 
-// More options than room: the choose keys stand for none of them.
-func TestOptionsThatDontFit(t *testing.T) {
-	a := permission()
-	for i := 0; i < 6; i++ {
-		a.Options = append(a.Options, client.AttentionOption{Label: "another rather long option label to wrap the line"})
-	}
-	h := opened(t, prompted(a))
-	h.send(tea.WindowSizeMsg{Width: 60, Height: 15})
-	h.has("is asking", "more options than room", "y yes")
-	h.lacks("choose")
-	h.key("1")
-	h.has("the window is too short to show every option")
-	if len(h.api.sends) != 0 {
-		t.Errorf("sent %+v", h.api.sends)
-	}
-	h.send(tea.WindowSizeMsg{Width: 120, Height: 40})
-	h.has("1-9 choose")
-}
-
 // A turn in flight takes the answer's place: it comes into view.
 func TestAnAnswerFindsATurnInFlight(t *testing.T) {
 	h := opened(t, prompted(permission()))
@@ -496,33 +477,6 @@ func TestCardKeysFollowTheKeymap(t *testing.T) {
 	if got := h.lastSend().Message; got != "2" {
 		t.Errorf("f2 sent %q, want 2", got)
 	}
-}
-
-// In a short window the card keeps its first line and its keys; its text
-// gives way, and the transcript keeps its fewest lines.
-func TestCardInAShortWindow(t *testing.T) {
-	h := opened(t, prompted(permission()))
-	h.send(tea.WindowSizeMsg{Width: 60, Height: 12})
-	h.has("is asking", "y yes")
-	if n := len(h.lines()); n != 12 {
-		t.Errorf("%d lines, want 12:\n%s", n, h.screen())
-	}
-	if card := h.rowOf("is asking"); card < 1+minBody {
-		t.Errorf("the card is at row %d: the transcript has fewer than %d lines:\n%s", card, minBody, h.screen())
-	}
-	if !strings.Contains(h.screen(), "1) Yes") || strings.Contains(h.screen(), "Do you want to proceed?") {
-		t.Errorf("the card's text didn't give way to its options:\n%s", h.screen())
-	}
-}
-
-// A long prompt keeps its options on screen: the keys that choose them
-// never stand for options the card doesn't show.
-func TestALongPromptKeepsItsOptions(t *testing.T) {
-	a := permission()
-	a.Detail = strings.Repeat("a line of a long command\n", 20)
-	h := opened(t, prompted(a))
-	h.send(tea.WindowSizeMsg{Width: 60, Height: 15})
-	h.has("is asking", "1) Yes", "3) No", "1-3 choose")
 }
 
 // lost answers a send as a connection that drops does: it may have
@@ -667,4 +621,51 @@ func TestOptionDescriptions(t *testing.T) {
 	h := opened(t, prompted(q))
 	h.says("1) Postgres (the cluster's, shared)   2) SQLite (a file in the workspace)")
 	h.has("1-2 choose")
+}
+
+// A prompt or an offer the window cuts takes no answer: it says a taller
+// window shows it all, its keys line offers none, and the keys answer
+// nothing, so no command and no option is chosen unseen. The transcript
+// keeps its fewest lines. Taller, it is whole and answers again.
+func TestACardCutByTheWindowTakesNoAnswer(t *testing.T) {
+	long := offered()
+	long.Confirmations[0].Command = strings.Repeat("a long part of the command ", 30)
+	many := permission()
+	for i := 0; i < 6; i++ {
+		many.Options = append(many.Options, client.AttentionOption{Label: "another rather long option label to wrap the line"})
+	}
+	detail := permission()
+	detail.Detail = strings.Repeat("a line of a long command\n", 20)
+	for name, conv := range map[string]func() *client.Conversation{
+		"a long command": func() *client.Conversation { return long },
+		"many options":   func() *client.Conversation { return prompted(many) },
+		"a long detail":  func() *client.Conversation { return prompted(detail) },
+		"a short window": func() *client.Conversation { return prompted(permission()) },
+	} {
+		h := opened(t, conv())
+		height := 15
+		if name == "a short window" {
+			height = 12
+		}
+		h.send(tea.WindowSizeMsg{Width: 60, Height: height})
+		h.has("a taller window shows it all", "a taller window to answer")
+		h.lacks("y yes", "choose")
+		if card := h.rowOf("a taller window shows it all"); card < 1+minBody {
+			t.Errorf("%s: the transcript has fewer than %d lines:\n%s", name, minBody, h.screen())
+		}
+		for _, k := range []string{"y", "n", "1", "r"} {
+			h.key(k)
+			h.has("the window is too short to show what it asks")
+		}
+		if len(h.api.sends) != 0 || h.m.composing {
+			t.Errorf("%s: answered a card cut by the window: %+v", name, h.api.sends)
+		}
+		answers(h, conv)
+		h.send(tea.WindowSizeMsg{Width: 120, Height: 60})
+		h.lacks("a taller window")
+		h.key("y")
+		if len(h.api.sends) != 1 {
+			t.Errorf("%s: y sent nothing once the card was whole:\n%s", name, h.screen())
+		}
+	}
 }

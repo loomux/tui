@@ -42,8 +42,9 @@ import (
 var promptKinds = map[string]bool{"permission": true, "question": true, "trust": true}
 
 const (
-	// maxCardText is the most lines a card gives a prompt's detail, an
-	// offer's command or a failed task's output.
+	// maxCardText is the most lines a failed-task card gives the reason
+	// and the pane's output: it takes no answer, so nothing is hidden
+	// from a decision.
 	maxCardText = 4
 	// confirmationPending is an offer's status while it waits for a yes.
 	confirmationPending = "pending"
@@ -161,8 +162,9 @@ func (s *state) sentSince(t time.Time) bool {
 }
 
 // cardLines is the card as drawn, at most limit lines: its first line,
-// its text, cut from the end, a prompt's options, which the text gives
-// way to (the choose keys stand for them), then its keys.
+// its text and a prompt's options, then its keys. A prompt or an offer
+// cut by the window says so and takes no answer (cardWhole): nothing is
+// answered unseen, not a command an offer would run nor an option.
 func (m *Model) cardLines(c card, limit int) []string {
 	if c.kind == noCard || limit < 2 {
 		return nil
@@ -178,27 +180,24 @@ func (m *Model) cardLines(c card, limit int) []string {
 		head, body = m.failedLines(c.task)
 	}
 	room := limit - 2
-	// A choose key stands only for an option on screen: when they don't
-	// all fit, none is chosen by its number.
-	m.optionsShown = len(options) <= room
-	if !m.optionsShown {
-		options = append(options[:max(room-1, 0)], bodyIndent+faint.Render("… more options than room: a taller window shows them"))[:room]
+	body = append(body, options...)
+	m.cardWhole = len(body) <= room
+	if !m.cardWhole {
+		body = append(body[:max(room-1, 0)], bodyIndent+faint.Render("… more than fits: a taller window shows it all"))[:room]
 	}
 	keys := " " + strings.Join(m.cardKeys(c), "  ")
-	body = body[:min(len(body), room-len(options))]
-	lines := append([]string{head}, body...)
-	return append(append(lines, options...), keys)
+	return append(append([]string{head}, body...), keys)
 }
 
 // cardText is text in a card, wrapped under its first line, at most max
-// lines with an ellipsis for the rest.
+// lines with an ellipsis for the rest; all of it when max is 0.
 func (m *Model) cardText(text string, max int) []string {
 	text = strings.TrimRight(clean(text), "\n ")
 	if text == "" {
 		return nil
 	}
 	lines := indent(bodyIndent, wrap(text, m.width-len(bodyIndent)-1))
-	if len(lines) > max {
+	if max > 0 && len(lines) > max {
 		lines = append(lines[:max-1], bodyIndent+"…")
 	}
 	return lines
@@ -216,7 +215,8 @@ func (m *Model) attentionLines(t client.Task) (head string, body, options []stri
 	if title := line(a.Title); title != "" {
 		body = append(body, bodyIndent+strong.Render(title))
 	}
-	body = append(body, m.cardText(a.Detail, maxCardText)...)
+	// In full: it can be the command a yes approves.
+	body = append(body, m.cardText(a.Detail, 0)...)
 	if q := line(a.Question); q != "" {
 		body = append(body, indent(bodyIndent, wrap(q, m.width-len(bodyIndent)-1))...)
 	}
@@ -258,7 +258,8 @@ func offerHeading(c client.Confirmation) string {
 
 func (m *Model) offerLines(c client.Confirmation) (string, []string) {
 	head := " " + needs.Render("? "+offerHeading(c))
-	body := m.cardText(cmp.Or(c.Command, c.GitRemote), maxCardText)
+	// In full: it is what a yes runs.
+	body := m.cardText(cmp.Or(c.Command, c.GitRemote), 0)
 	var about []string
 	if ws := line(c.WorkspaceName); ws != "" {
 		about = append(about, "in "+ws)
@@ -304,7 +305,13 @@ func (m *Model) cardKeys(c card) []string {
 	switch c.kind {
 	case attentionCard:
 		a := c.task.Attention
-		if n := len(a.Options); n > 0 && m.optionsShown {
+		if !m.cardWhole {
+			// Its answers wait for the window to show it all.
+			keys = append(keys, faint.Render("a taller window to answer"))
+			add(keymap.Attach, "attach instead")
+			break
+		}
+		if n := len(a.Options); n > 0 {
 			if ks := m.keys.Keys(keymap.Choose); len(ks) > 0 {
 				k := ks[0]
 				if last := min(n, len(ks)) - 1; last > 0 {
@@ -322,6 +329,10 @@ func (m *Model) cardKeys(c card) []string {
 		}
 		add(keymap.Attach, "attach instead")
 	case offerCard:
+		if !m.cardWhole {
+			keys = append(keys, faint.Render("a taller window to answer"))
+			break
+		}
 		add(keymap.Yes, "yes")
 		add(keymap.No, "no")
 	case failedCard:
@@ -354,7 +365,7 @@ func (m *Model) answerKey(action keymap.Action, i int, key string) tea.Cmd {
 		return nil
 	}
 	c := m.st.card(m.now())
-	if c.kind != noCard && len(m.cardShown) == 0 {
+	if (c.kind == attentionCard || c.kind == offerCard) && (len(m.cardShown) == 0 || !m.cardWhole) {
 		// Nothing is answered unseen.
 		m.notice = "the window is too short to show what it asks: make it taller to answer"
 		return nil
@@ -375,9 +386,6 @@ func (m *Model) answerKey(action keymap.Action, i int, key string) tea.Cmd {
 		case keymap.Choose:
 			n := i + 1
 			switch {
-			case !m.optionsShown:
-				m.notice = "the window is too short to show every option: make it taller to choose one"
-				return nil
 			case n > len(a.Options):
 				m.notice = fmt.Sprintf("there's no option %d", n)
 				if len(a.Options) > 0 {
