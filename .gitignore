@@ -5,3 +5,7 @@
 # never committed (the pin in go.mod is always a release tag).
 go.work
 go.work.sum
+
+# The maintainer's local agent-instruction overlay (AGENTS.md, "Local overlay");
+# never committed.
+AGENTS.local.md
