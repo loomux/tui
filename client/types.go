@@ -18,6 +18,22 @@ const (
 	TaskFailed         = "failed"
 )
 
+// The error classes of a failed task whose pane the server keeps for a
+// person (its router/attention.go): a sign-in screen, a usage limit and an
+// API error the agent stopped on. Signing in or waiting out the limit is
+// done in the pane, which a takeover may hold.
+const (
+	ClassLoginRequired    = "login_required"
+	ClassAgentRateLimited = "agent_rate_limited"
+	ClassAgentAPIError    = "agent_api_error"
+)
+
+// PaneKept reports whether a failed task's error class is one whose pane
+// the server kept for a person.
+func PaneKept(class string) bool {
+	return class == ClassLoginRequired || class == ClassAgentRateLimited || class == ClassAgentAPIError
+}
+
 // Dispatch statuses.
 const (
 	DispatchQueued      = "queued"

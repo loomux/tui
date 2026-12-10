@@ -138,8 +138,8 @@ type harness struct {
 	api    *fakeAPI
 	stream *fakeStream
 	timers []timer
-	// out is what the screen told the root: BackMsg, SignedOutMsg and
-	// tea.QuitMsg.
+	// out is what the screen told the root: BackMsg, SignedOutMsg,
+	// AttachMsg and tea.QuitMsg.
 	out []tea.Msg
 	// held commands wait for release: a fetch in flight.
 	holding bool
@@ -215,7 +215,7 @@ func (h *harness) run(cmd tea.Cmd) {
 		for _, c := range msg {
 			h.run(c)
 		}
-	case BackMsg, SignedOutMsg, tea.QuitMsg:
+	case BackMsg, SignedOutMsg, AttachMsg, tea.QuitMsg:
 		h.out = append(h.out, msg)
 	default:
 		h.send(msg)
@@ -985,8 +985,7 @@ func TestTheFooterNamesTheKeys(t *testing.T) {
 // they are built, pressing one says so rather than doing nothing.
 func TestAnActionOfALaterTicketSaysItIsNotHereYet(t *testing.T) {
 	for key, what := range map[string]string{
-		"a": "attaching", "w": "watching", "o": "opening it in the browser",
-		"y": "answering a prompt", "n": "answering a prompt", "3": "answering a prompt", "r": "replying",
+		"w": "watching", "o": "opening it in the browser",
 	} {
 		h := opened(t, fixture())
 		h.key(key)

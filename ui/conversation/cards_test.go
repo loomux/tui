@@ -1,0 +1,462 @@
+package conversation
+
+import (
+	"errors"
+	"net/http"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	tea "charm.land/bubbletea/v2"
+
+	"github.com/Loomux/tui/client"
+	"github.com/Loomux/tui/config/keymap"
+)
+
+// permission is a prompt as Claude Code shows one: three options, the
+// first two a yes.
+func permission() *client.Attention {
+	return &client.Attention{Kind: "permission", Title: "Bash command", Detail: "kubectl rollout restart deploy/api -n demo",
+		Question: "Do you want to proceed?", Options: []client.AttentionOption{
+			{Label: "Yes"}, {Label: "Yes, and don't ask again for kubectl"}, {Label: "No"}}}
+}
+
+// prompted is the fixture with its agent stopped at a at 12:05.
+func prompted(a *client.Attention) *client.Conversation {
+	c := fixture()
+	c.Tasks[0].Status, c.Tasks[0].Attention, c.Tasks[0].UpdatedAt = client.TaskNeedsAttention, a, at(5*time.Minute)
+	return c
+}
+
+// offered is the fixture with an offer made at 12:04 that waits until
+// 12:19.
+func offered() *client.Conversation {
+	c := fixture()
+	c.Confirmations = []client.Confirmation{{ID: "offer-1", Kind: "run_command", Status: "pending",
+		Command: "systemctl restart nginx", TargetName: "box-1", WorkspaceName: "web",
+		DispatchID: "d1", CreatedAt: at(4 * time.Minute), ExpiresAt: at(19 * time.Minute)}}
+	return c
+}
+
+// failed is the fixture with its agent failed at 12:05 with class.
+func failed(class, reason, tail string) *client.Conversation {
+	c := fixture()
+	t := &c.Tasks[0]
+	t.Status, t.ErrorClass, t.FailureReason, t.OutputTail, t.UpdatedAt = client.TaskFailed, class, reason, tail, at(5*time.Minute)
+	t.WorkspaceID = "ws-1"
+	return c
+}
+
+// answers answers a send as the server does: its turn is queued, and the
+// fetches from then on have it, in the conversation base gives.
+func answers(h *harness, base func() *client.Conversation) {
+	h.api.send = func(m client.SendRequest) (*client.Dispatch, error) {
+		h.api.conv = func(client.Page) (*client.Conversation, error) { return withTurn(base(), m.Message, "d2"), nil }
+		return queued("d2")(m)
+	}
+}
+
+// A permission prompt is a card: who asks, its title, detail, question
+// and options, and the keys that answer it.
+func TestAttentionCard(t *testing.T) {
+	h := opened(t, prompted(permission()))
+	h.has("▲ claude-code is asking  (permission)", "Bash command", "kubectl rollout restart deploy/api -n demo",
+		"Do you want to proceed?", "1) Yes   2) Yes, and don't ask again for kubectl   3) No",
+		"1-3 choose  y yes  n no  r reply with text  a attach instead")
+	// The card is above the task's line, the transcript above it.
+	if card, task, reply := h.rowOf("is asking"), h.rowOf("▲ needs attention"), h.rowOf("I fixed"); !(reply < card && card < task) {
+		t.Errorf("the reply, card and task line are at rows %d, %d, %d:\n%s", reply, card, task, h.screen())
+	}
+}
+
+// Each key sends the message the server reads as that answer, with a key
+// of its own, and the card goes while the answer's turn runs.
+func TestAttentionCardKeysSendTheAnswer(t *testing.T) {
+	for key, want := range map[string]string{"1": "1", "2": "2", "3": "3", "y": "yes", "n": "no"} {
+		h := opened(t, prompted(permission()))
+		answers(h, func() *client.Conversation { return prompted(permission()) })
+		h.key(key)
+		got := h.lastSend()
+		if got.Message != want || got.ConversationID != "conv-1" || got.ConfirmationID != "" || got.IdempotencyKey == "" {
+			t.Errorf("%s sent %+v, want %q", key, got, want)
+		}
+		h.has(`answered "`+want+`"`, "◐ queued…")
+		h.lacks("is asking")
+		if h.m.composing || h.m.draft.Value() != "" {
+			t.Errorf("%s touched the composer", key)
+		}
+		if len(h.out) != 0 {
+			t.Errorf("%s told the root %v", key, h.out)
+		}
+	}
+}
+
+// A key the prompt can't take says why, and sends nothing.
+func TestAttentionCardRefusesWhatThePromptCantTake(t *testing.T) {
+	h := opened(t, prompted(permission()))
+	h.key("5")
+	h.has("there's no option 5: choose one from 1 to 3")
+
+	// No option to approve: no y.
+	a := permission()
+	a.Options = []client.AttentionOption{{Label: "Allow once"}, {Label: "Deny"}}
+	h = opened(t, prompted(a))
+	h.has("1-2 choose  n no")
+	h.lacks("y yes")
+	h.key("y")
+	h.has("this prompt has no option to approve: choose one by its number")
+
+	// A question's "type something" option is answered with text.
+	q := &client.Attention{Kind: "question", Question: "Which database?", Options: []client.AttentionOption{
+		{Label: "Postgres"}, {Label: "SQLite"}, {Label: "Type something."}}}
+	h = opened(t, prompted(q))
+	h.key("3")
+	h.has("type your answer instead: r writes it")
+
+	// A trust prompt takes a yes or a no only.
+	trust := &client.Attention{Kind: "trust", Title: "Do you trust the files in this folder?",
+		Options: []client.AttentionOption{{Label: "Yes, proceed"}, {Label: "No, exit"}}}
+	h = opened(t, prompted(trust))
+	h.has("▲ claude-code is asking  (trust)", "1-2 choose  y yes  n no  a attach instead")
+	h.lacks("r reply")
+	h.key("r")
+	h.has("this prompt takes a yes or a no")
+	if h.m.composing {
+		t.Error("r opened the composer on a trust prompt")
+	}
+
+	if len(h.api.sends) != 0 {
+		t.Errorf("sent %+v", h.api.sends)
+	}
+}
+
+// r writes the answer in the composer: the server reads the next message
+// as the prompt's answer.
+func TestAttentionCardReplyWritesTheAnswer(t *testing.T) {
+	h := opened(t, prompted(permission()))
+	h.api.send = queued("d2")
+	h.key("r")
+	if !h.m.composing {
+		t.Fatal("r didn't open the composer")
+	}
+	h.typeText("use kubectl rollout status instead")
+	h.key("enter")
+	if got := h.lastSend(); got.Message != "use kubectl rollout status instead" || got.ConfirmationID != "" {
+		t.Errorf("sent %+v", got)
+	}
+}
+
+// A prompt of a kind that isn't a card (or not yet fetched) has no keys:
+// the next message is still its answer, so no offer's card shows either.
+func TestNoCardForAPromptThatIsntOne(t *testing.T) {
+	c := offered()
+	c.Tasks[0].Status, c.Tasks[0].Attention, c.Tasks[0].UpdatedAt = client.TaskNeedsAttention, &client.Attention{Kind: "something_new"}, at(5*time.Minute)
+	h := opened(t, c)
+	h.lacks("is asking", "Run this command")
+	h.key("y")
+	h.has("nothing to answer")
+	if len(h.api.sends) != 0 {
+		t.Errorf("sent %+v", h.api.sends)
+	}
+}
+
+// The server gives an agent's prompt the next message before an offer.
+func TestAPromptComesBeforeAnOffer(t *testing.T) {
+	c := offered()
+	c.Tasks[0].Status, c.Tasks[0].Attention, c.Tasks[0].UpdatedAt = client.TaskNeedsAttention, permission(), at(5*time.Minute)
+	h := opened(t, c)
+	h.api.send = queued("d2")
+	h.has("is asking")
+	h.lacks("Run this command")
+	h.key("y")
+	if got := h.lastSend(); got.ConfirmationID != "" {
+		t.Errorf("the prompt's yes went with the offer's id: %+v", got)
+	}
+}
+
+// An offer is a card: what it would do, where, until when, and y/n,
+// which send yes and no with its id.
+func TestOfferCard(t *testing.T) {
+	for key, want := range map[string]string{"y": "yes", "n": "no"} {
+		h := opened(t, offered())
+		answers(h, offered)
+		h.has("? Run this command on box-1?", "systemctl restart nginx", "in web · waits until 12:19", "y yes  n no")
+		h.lacks("choose", "reply")
+		h.key(key)
+		got := h.lastSend()
+		if got.Message != want || got.ConfirmationID != "offer-1" || got.ConversationID != "conv-1" || got.IdempotencyKey == "" {
+			t.Errorf("%s sent %+v", key, got)
+		}
+		h.lacks("Run this command")
+	}
+	h := opened(t, offered())
+	h.key("2")
+	h.has("an offer takes a yes or a no")
+	if len(h.api.sends) != 0 {
+		t.Errorf("sent %+v", h.api.sends)
+	}
+}
+
+// Each kind of offer asks its own question.
+func TestOfferHeadings(t *testing.T) {
+	for _, c := range []struct {
+		offer client.Confirmation
+		want  string
+	}{
+		{client.Confirmation{Kind: "install_agent", AgentType: "codex", TargetName: "box-1"}, "Install codex on box-1?"},
+		{client.Confirmation{Kind: "clone_remote", GitRemote: "https://example.net/a.git"}, "Clone a repository you didn't name?"},
+		{client.Confirmation{Kind: "create_target", TargetName: "lab-3"}, "Create the machine lab-3?"},
+		{client.Confirmation{Kind: "create_target"}, "Create a new machine?"},
+		{client.Confirmation{Kind: "policy", TargetName: "prod"}, "Start this work on prod?"},
+		{client.Confirmation{Kind: "run_command"}, "Run this command?"},
+	} {
+		if got := offerHeading(c.offer); got != c.want {
+			t.Errorf("%s: %q, want %q", c.offer.Kind, got, c.want)
+		}
+	}
+}
+
+// Only the newest offer can be waiting, while it is pending, before its
+// deadline, and no message has been sent since.
+func TestOfferCardOnlyWhileItWaits(t *testing.T) {
+	cases := map[string]func(*client.Conversation){
+		"expired": func(c *client.Conversation) { c.Confirmations[0].ExpiresAt = at(9 * time.Minute) },
+		"approved": func(c *client.Conversation) {
+			c.Confirmations[0].Status = "approved"
+		},
+		"a newer one resolved": func(c *client.Conversation) {
+			c.Confirmations = append(c.Confirmations, client.Confirmation{ID: "offer-2", Kind: "run_command", Status: "denied",
+				CreatedAt: at(6 * time.Minute), ExpiresAt: at(21 * time.Minute)})
+		},
+		"a message sent since": func(c *client.Conversation) {
+			c.Messages = append(c.Messages, userMsg("m3", "d2", "something else", 7*time.Minute))
+			c.Dispatches = append(c.Dispatches, client.Dispatch{DispatchID: "d2", Status: client.DispatchSucceeded, CreatedAt: at(7 * time.Minute)})
+		},
+		"a turn in flight": func(c *client.Conversation) {
+			c.Dispatches = append(c.Dispatches, client.Dispatch{DispatchID: "d2", Status: client.DispatchRunning, CreatedAt: at(7 * time.Minute)})
+		},
+	}
+	for name, change := range cases {
+		c := offered()
+		change(c)
+		h := opened(t, c)
+		h.lacks("Run this command")
+		h.key("y")
+		if len(h.api.sends) != 0 {
+			t.Errorf("%s: y sent %+v", name, h.api.sends)
+		}
+		want := "nothing to answer"
+		if name == "a turn in flight" {
+			want = "nothing to answer while a turn is in flight"
+		}
+		h.has(want)
+	}
+}
+
+// A task failed at a sign-in, a usage limit or an API error is a card:
+// what happened, the server's reason (with the reset time), what the
+// pane shows, what to do, and attach.
+func TestFailedTaskCards(t *testing.T) {
+	for _, c := range []struct {
+		class, reason string
+		want          []string
+	}{
+		{client.ClassLoginRequired, `agent "claude-code" on box-1 isn't signed in`, []string{
+			"✗ claude-code needs signing in  (login_required)", `agent "claude-code" on box-1 isn't signed in`,
+			"it shows:", "Please run /login", "Sign it in in its pane, then send your message again.", "a attach to sign in  i write"}},
+		{client.ClassAgentRateLimited, `agent "claude-code" on box-1 hit its usage limit, resets 5pm (Europe/Paris)`, []string{
+			"✗ claude-code hit its usage limit  (agent_rate_limited)", "resets 5pm (Europe/Paris)",
+			"Send your message again after the reset, or ask for a different agent.", "a attach to look at it"}},
+		{client.ClassAgentAPIError, `agent "claude-code" on box-1 stopped on an API error`, []string{
+			"✗ claude-code stopped on an API error  (agent_api_error)", "stopped on an API error",
+			"Send your message again, rephrase it, or ask for a different agent.", "a attach to look at it"}},
+	} {
+		h := opened(t, failed(c.class, c.reason, "Please run /login"))
+		for _, w := range c.want {
+			h.says(w)
+		}
+		h.key("a")
+		if len(h.out) != 1 || h.out[0] != (AttachMsg{ConversationID: "conv-1", WorkspaceID: "ws-1"}) {
+			t.Errorf("%s: a told the root %v, want AttachMsg for conv-1 in ws-1", c.class, h.out)
+		}
+		h.key("y")
+		h.has("nothing to answer")
+		if len(h.api.sends) != 0 {
+			t.Errorf("%s: sent %+v", c.class, h.api.sends)
+		}
+	}
+}
+
+// The failed-task card is for the last thing that happened: not once a
+// later task has moved on or a message has been sent since, nor for a
+// failure of another class.
+func TestFailedTaskCardOnlyWhileItIsTheLatest(t *testing.T) {
+	cases := map[string]func(*client.Conversation){
+		"another class": func(c *client.Conversation) { c.Tasks[0].ErrorClass = "send_failed" },
+		"a later task": func(c *client.Conversation) {
+			c.Tasks = append(c.Tasks, client.Task{ID: "t2", Kind: "agent", AgentType: "codex", Status: client.TaskCompleted,
+				CreatedAt: at(6 * time.Minute), UpdatedAt: at(7 * time.Minute)})
+		},
+		"a message sent since": func(c *client.Conversation) {
+			c.Dispatches = append(c.Dispatches, client.Dispatch{DispatchID: "d2", Status: client.DispatchFailed, CreatedAt: at(6 * time.Minute)})
+		},
+	}
+	for name, change := range cases {
+		c := failed(client.ClassLoginRequired, "not signed in", "")
+		change(c)
+		h := opened(t, c)
+		if h.rowOf("needs signing in") >= 0 {
+			t.Errorf("%s: the card shows:\n%s", name, h.screen())
+		}
+	}
+}
+
+// a asks the root to attach, with the workspace of the task it would
+// choose; a new conversation has nothing to attach to yet.
+func TestAttachKeyAsksTheRoot(t *testing.T) {
+	c := fixture()
+	c.Tasks[0].WorkspaceID = "ws-1"
+	h := opened(t, c)
+	h.key("a")
+	if len(h.out) != 1 || h.out[0] != (AttachMsg{ConversationID: "conv-1", WorkspaceID: "ws-1"}) {
+		t.Errorf("a told the root %v", h.out)
+	}
+
+	h = opened(t, fixture(), func(o *Options) { o.ID = "" })
+	h.key("esc", "a")
+	h.has("nothing to attach to yet")
+	if len(h.out) != 0 {
+		t.Errorf("a on a new conversation told the root %v", h.out)
+	}
+}
+
+// An answer that may not have arrived goes again with the same key when
+// its key is pressed again; one the server refused, or another answer,
+// gets a new one.
+func TestAnAnswerIsSentOnce(t *testing.T) {
+	h := opened(t, prompted(permission()))
+	h.api.send = func(client.SendRequest) (*client.Dispatch, error) { return nil, errors.New("connection reset") }
+	h.key("1")
+	h.says("maybe not answered: connection reset; 1 answers again, and it can't land twice")
+	h.has("is asking")
+	first := h.lastSend().IdempotencyKey
+	h.key("1")
+	if again := h.lastSend().IdempotencyKey; again != first {
+		t.Errorf("sent again with key %q, want the first's %q", again, first)
+	}
+	h.key("2")
+	if other := h.lastSend().IdempotencyKey; other == first {
+		t.Error("another answer went with the first's key")
+	}
+
+	h.api.send = func(client.SendRequest) (*client.Dispatch, error) {
+		return nil, &client.Error{Status: http.StatusBadRequest, Code: client.CodeInvalidRequest, Message: "bad message"}
+	}
+	h.key("2")
+	h.has("not answered: bad message")
+	refused := h.lastSend().IdempotencyKey
+	h.key("2")
+	if h.lastSend().IdempotencyKey == refused {
+		t.Error("an answer the server refused went again with its key")
+	}
+	if n := len(h.api.sends); n != 5 {
+		t.Errorf("%d sends, want 5", n)
+	}
+}
+
+// A new prompt is a new card: the same answer to it is a new message.
+func TestAnAnswerToANewPromptHasANewKey(t *testing.T) {
+	h := opened(t, prompted(permission()))
+	h.api.send = func(client.SendRequest) (*client.Dispatch, error) { return nil, errors.New("connection reset") }
+	h.key("1")
+	first := h.lastSend().IdempotencyKey
+	h.api.conv = func(client.Page) (*client.Conversation, error) {
+		c := prompted(permission())
+		c.Tasks[0].UpdatedAt = at(8 * time.Minute)
+		return c, nil
+	}
+	h.event(client.StreamEvent{Type: client.EventMessageAdded, Message: &client.MessageAdded{MessageID: "m9"}})
+	h.key("1")
+	if h.lastSend().IdempotencyKey == first {
+		t.Error("the answer to a new prompt went with the old one's key")
+	}
+}
+
+// A turn in flight takes the answer's place: it comes into view.
+func TestAnAnswerFindsATurnInFlight(t *testing.T) {
+	h := opened(t, prompted(permission()))
+	h.api.send = func(client.SendRequest) (*client.Dispatch, error) {
+		return nil, &client.Error{Status: http.StatusConflict, Code: client.CodeConversationBusy, Message: "busy", DispatchID: "d7"}
+	}
+	h.api.conv = func(client.Page) (*client.Conversation, error) {
+		c := prompted(permission())
+		c.Dispatches = append(c.Dispatches, client.Dispatch{DispatchID: "d7", Status: client.DispatchRunning, CreatedAt: at(6 * time.Minute)})
+		return c, nil
+	}
+	h.key("y")
+	h.has("not answered: a turn is in flight; answer once it ends", "◐ ")
+	h.lacks("is asking")
+}
+
+// One send at a time: an answer waits for the send in flight.
+func TestAnAnswerWhileSending(t *testing.T) {
+	h := opened(t, prompted(permission()))
+	h.hold()
+	h.api.send = queued("d2")
+	h.key("1")
+	h.key("2")
+	h.has("sending…")
+	h.release()
+	if n := len(h.api.sends); n != 1 {
+		t.Errorf("%d sends, want 1: %+v", n, h.api.sends)
+	}
+}
+
+// A 401 on an answer signs out, as the composer's does.
+func TestAnAnswerSignedOut(t *testing.T) {
+	h := opened(t, prompted(permission()))
+	h.api.send = func(client.SendRequest) (*client.Dispatch, error) {
+		return nil, &client.Error{Status: http.StatusUnauthorized, Code: client.CodeUnauthorized, Message: "unauthorized"}
+	}
+	h.key("y")
+	if !slices.ContainsFunc(h.out, func(m tea.Msg) bool { _, ok := m.(SignedOutMsg); return ok }) {
+		t.Errorf("the root heard %v, want SignedOutMsg", h.out)
+	}
+	h.key("y")
+	if n := len(h.api.sends); n != 1 {
+		t.Errorf("%d sends after the 401, want 1", n)
+	}
+}
+
+// The card's keys are the keymap's: an override shows and works.
+func TestCardKeysFollowTheKeymap(t *testing.T) {
+	keys, err := keymap.New(map[string][]string{"yes": {"Y"}, "choose": {"F1", "F2", "F3"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := opened(t, prompted(permission()), func(o *Options) { o.Keys = keys })
+	h.api.send = queued("d2")
+	h.has("f1-f3 choose  Y yes")
+	h.send(tea.KeyPressMsg{Code: tea.KeyF2})
+	if got := h.lastSend().Message; got != "2" {
+		t.Errorf("f2 sent %q, want 2", got)
+	}
+}
+
+// In a short window the card keeps its first line and its keys; its text
+// gives way, and the transcript keeps its fewest lines.
+func TestCardInAShortWindow(t *testing.T) {
+	h := opened(t, prompted(permission()))
+	h.send(tea.WindowSizeMsg{Width: 60, Height: 12})
+	h.has("is asking", "y yes")
+	if n := len(h.lines()); n != 12 {
+		t.Errorf("%d lines, want 12:\n%s", n, h.screen())
+	}
+	if card := h.rowOf("is asking"); card < 1+minBody {
+		t.Errorf("the card is at row %d: the transcript has fewer than %d lines:\n%s", card, minBody, h.screen())
+	}
+	if strings.Contains(h.screen(), "1) Yes") {
+		t.Errorf("the card's text wasn't cut from its end:\n%s", h.screen())
+	}
+}

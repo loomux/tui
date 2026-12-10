@@ -51,8 +51,11 @@ type composer struct {
 	// send sends it again as it was, key and all, so a send that may
 	// have landed lands once. A send that succeeds, or one the server
 	// says used its key for something else, ends it.
-	last    *client.SendRequest
-	sending bool
+	last *client.SendRequest
+	// lastAnswer is the same for a card's answer: while it is the answer
+	// to the card shown, its key sends it again as it was.
+	lastAnswer *answer
+	sending    bool
 	// sendErr is why the last send failed, and busyNote that it found a
 	// turn in flight; both until the next send.
 	sendErr  error
@@ -86,12 +89,14 @@ func newComposer(hint string) composer {
 
 // Messages the composer sends the screen.
 type (
-	// sentMsg is a send's answer.
+	// sentMsg is a send's answer. answerKey is the key that sent a
+	// card's answer (cards.go), and empty for the composer's message.
 	sentMsg struct {
-		inst uint64
-		req  client.SendRequest
-		d    *client.Dispatch
-		err  error
+		inst      uint64
+		req       client.SendRequest
+		d         *client.Dispatch
+		err       error
+		answerKey string
 	}
 	// cancelMsg is a cancel's answer.
 	cancelMsg struct {
@@ -210,6 +215,9 @@ func (m *Model) onSent(msg sentMsg) tea.Cmd {
 	m.sending = false
 	if client.Unauthorized(msg.err) {
 		return m.signOut(msg.err)
+	}
+	if msg.answerKey != "" {
+		return m.onAnswered(msg)
 	}
 	var busyErr *client.Error
 	switch {

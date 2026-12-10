@@ -1,0 +1,479 @@
+package conversation
+
+// The cards (the design's "Answering a blocked prompt or an offer"): what
+// the conversation waits on the user for, drawn under the transcript with
+// the keys that answer it.
+//
+//   - An attention card: an agent stopped at a permission, question or
+//     trust prompt (a needs_attention task). Each key sends the message
+//     the server reads deterministically as the answer: an option's
+//     number, "yes", "no", or the user's own words. The terminal never
+//     chooses keys for the agent itself.
+//   - An offer card: the router's offer awaiting a yes (a pending
+//     confirmation). y and n send "yes" and "no" with its id, so a stale
+//     one is refused by the server rather than taken for a new request.
+//   - A failed-task card: an agent the server failed at a sign-in screen,
+//     a usage limit or an API error (login_required, agent_rate_limited,
+//     agent_api_error), its pane kept. Signing in or waiting out the limit
+//     is the user's to do in the pane, so its action is attach.
+//
+// An answer is a message like the composer's: POST /dispatch with an
+// Idempotency-Key of its own, kept while the same answer to the same card
+// may not have arrived, so pressing the key again sends it once.
+
+import (
+	"cmp"
+	"context"
+	"errors"
+	"fmt"
+	"strconv"
+	"strings"
+	"time"
+
+	tea "charm.land/bubbletea/v2"
+
+	"github.com/Loomux/tui/attach"
+	"github.com/Loomux/tui/client"
+	"github.com/Loomux/tui/config/keymap"
+)
+
+// The attention kinds that become a card. The server fails the task
+// instead for a sign-in screen, a usage limit and an API error.
+var promptKinds = map[string]bool{"permission": true, "question": true, "trust": true}
+
+const (
+	// maxCardText is the most lines a card gives a prompt's detail, an
+	// offer's command or a failed task's output.
+	maxCardText = 4
+	// confirmationPending is an offer's status while it waits for a yes.
+	confirmationPending = "pending"
+)
+
+// AttachMsg asks the root to attach to the conversation's agent: the
+// attach key on the conversation, a failed-task card's action among
+// them. The root attaches as it does from the list.
+type AttachMsg struct {
+	ConversationID string
+	// WorkspaceID is the workspace of the task attaching would choose,
+	// when the screen knows it: the root names a tmux window after it.
+	WorkspaceID string
+}
+
+type cardKind int
+
+const (
+	noCard cardKind = iota
+	attentionCard
+	offerCard
+	failedCard
+)
+
+// card is what the conversation waits on the user for.
+type card struct {
+	kind  cardKind
+	task  client.Task         // attentionCard, failedCard
+	offer client.Confirmation // offerCard
+}
+
+// id names the card for an answer's key: the same answer to the same card
+// goes again with its key, and to another card with a new one.
+func (c card) id() string {
+	switch c.kind {
+	case attentionCard:
+		return "prompt " + c.task.ID + " " + c.task.UpdatedAt.String()
+	case offerCard:
+		return "offer " + c.offer.ID
+	}
+	return ""
+}
+
+// card is the card the conversation shows at now, as the server would
+// read the next message: none while a turn is in flight (the message in
+// flight is the answer); an agent's prompt before an offer, since the
+// server gives the prompt the next message first; an offer while it is
+// the newest, pending and not expired; and a failed task while it is the
+// last thing that happened.
+func (s *state) card(now time.Time) card {
+	if _, ok := s.inFlight(); ok {
+		return card{}
+	}
+	var prompt *client.Task
+	for i := range s.tasks {
+		t := &s.tasks[i]
+		if t.Status == client.TaskNeedsAttention && (prompt == nil || t.UpdatedAt.After(prompt.UpdatedAt)) {
+			prompt = t
+		}
+	}
+	if prompt != nil {
+		// The next message is its answer. A prompt not yet fetched, or of
+		// a kind that isn't a card, has no keys to answer it.
+		if prompt.Attention != nil && promptKinds[prompt.Attention.Kind] {
+			return card{kind: attentionCard, task: *prompt}
+		}
+		return card{}
+	}
+	if c, ok := s.newestOffer(); ok && c.Status == confirmationPending && now.Before(c.ExpiresAt) &&
+		!s.sentSince(c.CreatedAt) {
+		return card{kind: offerCard, offer: c}
+	}
+	var last *client.Task
+	for i := range s.tasks {
+		if t := &s.tasks[i]; last == nil || t.UpdatedAt.After(last.UpdatedAt) {
+			last = t
+		}
+	}
+	if last != nil && last.Status == client.TaskFailed && client.PaneKept(last.ErrorClass) && !s.sentSince(last.UpdatedAt) {
+		return card{kind: failedCard, task: *last}
+	}
+	return card{}
+}
+
+// newestOffer is the conversation's newest offer: only it can be waiting,
+// as the server keeps one offer a conversation and any message ends it.
+func (s *state) newestOffer() (client.Confirmation, bool) {
+	var newest *client.Confirmation
+	for i := range s.confirmations {
+		if c := &s.confirmations[i]; newest == nil || !c.CreatedAt.Before(newest.CreatedAt) {
+			newest = c
+		}
+	}
+	if newest == nil {
+		return client.Confirmation{}, false
+	}
+	return *newest, true
+}
+
+// sentSince reports whether a message was sent after t: a dispatch made
+// later, or one heard of on the stream whose time isn't known yet.
+func (s *state) sentSince(t time.Time) bool {
+	for _, d := range s.dispatches {
+		if d.CreatedAt.IsZero() || d.CreatedAt.After(t) {
+			return true
+		}
+	}
+	return false
+}
+
+// cardLines is the card as drawn, at most limit lines: its first line,
+// then its text, cut from the end, then its keys.
+func (m *Model) cardLines(c card, limit int) []string {
+	if c.kind == noCard || limit < 2 {
+		return nil
+	}
+	var head string
+	var body []string
+	switch c.kind {
+	case attentionCard:
+		head, body = m.attentionLines(c.task)
+	case offerCard:
+		head, body = m.offerLines(c.offer)
+	case failedCard:
+		head, body = m.failedLines(c.task)
+	}
+	keys := " " + strings.Join(m.cardKeys(c), "  ")
+	body = body[:min(len(body), limit-2)]
+	return append(append([]string{head}, body...), keys)
+}
+
+// cardText is text in a card, wrapped under its first line, at most max
+// lines with an ellipsis for the rest.
+func (m *Model) cardText(text string, max int) []string {
+	text = strings.TrimRight(clean(text), "\n ")
+	if text == "" {
+		return nil
+	}
+	lines := indent(bodyIndent, wrap(text, m.width-len(bodyIndent)-1))
+	if len(lines) > max {
+		lines = append(lines[:max-1], bodyIndent+"…")
+	}
+	return lines
+}
+
+func agentName(t client.Task) string {
+	return cmp.Or(line(t.AgentType), "the agent")
+}
+
+func (m *Model) attentionLines(t client.Task) (string, []string) {
+	a := t.Attention
+	head := " " + needs.Render("▲ "+agentName(t)+" is asking") + faint.Render("  ("+line(a.Kind)+")")
+	var body []string
+	if title := line(a.Title); title != "" {
+		body = append(body, bodyIndent+strong.Render(title))
+	}
+	body = append(body, m.cardText(a.Detail, maxCardText)...)
+	if q := line(a.Question); q != "" {
+		body = append(body, indent(bodyIndent, wrap(q, m.width-len(bodyIndent)-1))...)
+	}
+	if len(a.Options) > 0 {
+		opts := make([]string, len(a.Options))
+		for i, o := range a.Options {
+			opts[i] = strconv.Itoa(i+1) + ") " + line(o.Label)
+		}
+		body = append(body, indent(bodyIndent, wrap(strings.Join(opts, "   "), m.width-len(bodyIndent)-1))...)
+	}
+	return head, body
+}
+
+// offerHeading is what an offer asks, as the web's card asks it.
+func offerHeading(c client.Confirmation) string {
+	where := ""
+	if n := line(c.TargetName); n != "" {
+		where = " on " + n
+	}
+	switch c.Kind {
+	case "create_target":
+		if n := line(c.TargetName); n != "" {
+			return "Create the machine " + n + "?"
+		}
+		return "Create a new machine?"
+	case "run_command":
+		return "Run this command" + where + "?"
+	case "install_agent":
+		return "Install " + cmp.Or(line(c.AgentType), "the agent") + where + "?"
+	case "clone_remote":
+		return "Clone a repository you didn't name" + where + "?"
+	}
+	return "Start this work" + where + "?"
+}
+
+func (m *Model) offerLines(c client.Confirmation) (string, []string) {
+	head := " " + needs.Render("? "+offerHeading(c))
+	body := m.cardText(cmp.Or(c.Command, c.GitRemote), maxCardText)
+	var about []string
+	if ws := line(c.WorkspaceName); ws != "" {
+		about = append(about, "in "+ws)
+	}
+	if t := m.clock(c.ExpiresAt); t != "" {
+		about = append(about, "waits until "+t)
+	}
+	if len(about) > 0 {
+		body = append(body, bodyIndent+faint.Render(strings.Join(about, " · ")))
+	}
+	return head, body
+}
+
+func (m *Model) failedLines(t client.Task) (string, []string) {
+	var what, hint string
+	switch t.ErrorClass {
+	case client.ClassLoginRequired:
+		what, hint = agentName(t)+" needs signing in", "Sign it in in its pane, then send your message again."
+	case client.ClassAgentRateLimited:
+		what, hint = agentName(t)+" hit its usage limit", "Send your message again after the reset, or ask for a different agent."
+	default:
+		what, hint = agentName(t)+" stopped on an API error", "Send your message again, rephrase it, or ask for a different agent."
+	}
+	head := " " + bad.Render("✗ "+what) + faint.Render("  ("+line(t.ErrorClass)+")")
+	// The reason carries the reset time of a usage limit.
+	body := m.cardText(t.FailureReason, 2)
+	if tail := m.cardText(t.OutputTail, maxCardText-1); len(tail) > 0 {
+		body = append(body, bodyIndent+faint.Render("it shows:"))
+		body = append(body, paint(faint, tail)...)
+	}
+	body = append(body, paint(faint, indent(bodyIndent, wrap(hint, m.width-len(bodyIndent)-1)))...)
+	return head, body
+}
+
+// cardKeys are the card's keys, each with what it does.
+func (m *Model) cardKeys(c card) []string {
+	var keys []string
+	add := func(a keymap.Action, does string) {
+		if k := m.keyOn(keymap.ConversationScreen, a); k != "" {
+			keys = append(keys, strong.Render(k)+faint.Render(" "+does))
+		}
+	}
+	switch c.kind {
+	case attentionCard:
+		a := c.task.Attention
+		if n := len(a.Options); n > 0 {
+			if ks := m.keys.Keys(keymap.Choose); len(ks) > 0 {
+				k := ks[0]
+				if last := min(n, len(ks)) - 1; last > 0 {
+					k += "-" + ks[last]
+				}
+				keys = append(keys, strong.Render(k)+faint.Render(" choose"))
+			}
+		}
+		if optionLike(a, "yes") >= 0 {
+			add(keymap.Yes, "yes")
+		}
+		add(keymap.No, "no")
+		if a.Kind != "trust" {
+			add(keymap.Reply, "reply with text")
+		}
+		add(keymap.Attach, "attach instead")
+	case offerCard:
+		add(keymap.Yes, "yes")
+		add(keymap.No, "no")
+	case failedCard:
+		does := "attach to look at it"
+		if c.task.ErrorClass == client.ClassLoginRequired {
+			does = "attach to sign in"
+		}
+		add(keymap.Attach, does)
+		add(keymap.Compose, "write")
+	}
+	return keys
+}
+
+// optionLike is the index of the prompt's first option whose label starts
+// with prefix (any case), as the server finds the option a "yes" or a
+// "no" chooses; -1 when none does.
+func optionLike(a *client.Attention, prefix string) int {
+	for i, o := range a.Options {
+		if strings.HasPrefix(strings.ToLower(o.Label), prefix) {
+			return i
+		}
+	}
+	return -1
+}
+
+// answerKey answers the card shown with an answering key: yes, no, an
+// option (the choose key at index i is option i+1) or reply.
+func (m *Model) answerKey(action keymap.Action, i int, key string) tea.Cmd {
+	if m.signedOut {
+		return nil
+	}
+	c := m.st.card(m.now())
+	var text string
+	switch c.kind {
+	case attentionCard:
+		a := c.task.Attention
+		switch action {
+		case keymap.Yes:
+			if optionLike(a, "yes") < 0 {
+				m.notice = "this prompt has no option to approve: choose one by its number"
+				return nil
+			}
+			text = "yes"
+		case keymap.No:
+			text = "no"
+		case keymap.Choose:
+			n := i + 1
+			switch {
+			case n > len(a.Options):
+				m.notice = fmt.Sprintf("there's no option %d", n)
+				if len(a.Options) > 0 {
+					m.notice += fmt.Sprintf(": choose one from 1 to %d", len(a.Options))
+				}
+				return nil
+			case strings.HasPrefix(strings.ToLower(a.Options[n-1].Label), "type something"):
+				m.notice = "type your answer instead: " + first(m.keys, keymap.Reply) + " writes it"
+				return nil
+			}
+			text = strconv.Itoa(n)
+		case keymap.Reply:
+			if a.Kind == "trust" {
+				m.notice = "this prompt takes a yes or a no"
+				return nil
+			}
+			// The composer's message is the answer: the server reads the
+			// conversation's next message as one.
+			return m.compose()
+		}
+	case offerCard:
+		switch action {
+		case keymap.Yes:
+			text = "yes"
+		case keymap.No:
+			text = "no"
+		default:
+			m.notice = "an offer takes a yes or a no"
+			return nil
+		}
+	default:
+		m.notice = "nothing to answer"
+		if _, ok := m.st.inFlight(); ok {
+			m.notice = "nothing to answer while a turn is in flight"
+		}
+		return nil
+	}
+	if m.sending {
+		m.notice = "sending…"
+		return nil
+	}
+	req := client.SendRequest{ConversationID: m.id, Message: text}
+	if c.kind == offerCard {
+		req.ConfirmationID = c.offer.ID
+	}
+	return m.sendAnswer(c.id(), req, key)
+}
+
+// sendAnswer sends an answer to the card named for. The same answer to
+// the same card as the last one, while that one may not have arrived,
+// goes again with its key, so it lands once.
+func (m *Model) sendAnswer(forCard string, req client.SendRequest, key string) tea.Cmd {
+	if l := m.lastAnswer; l != nil && l.card == forCard && l.req.Message == req.Message && l.req.ConfirmationID == req.ConfirmationID {
+		req = l.req
+	} else {
+		req.IdempotencyKey = client.NewIdempotencyKey()
+		m.lastAnswer = &answer{card: forCard, req: req}
+	}
+	m.sending, m.sendErr, m.busyNote = true, nil, ""
+	m.render()
+	parent, api, inst := m.ctx, m.api, m.inst
+	m.work.Start()
+	return func() tea.Msg {
+		defer m.work.Done()
+		ctx, cancel := context.WithTimeout(parent, sendTimeout)
+		defer cancel()
+		d, err := api.Send(ctx, req)
+		m.keep401(err)
+		return sentMsg{inst: inst, req: req, d: d, err: err, answerKey: key}
+	}
+}
+
+// answer is the last answer sent and the card it answered.
+type answer struct {
+	card string
+	req  client.SendRequest
+}
+
+// attach asks the root to attach to the conversation's agent.
+func (m *Model) attach() tea.Cmd {
+	if m.id == "" {
+		m.notice = "nothing to attach to yet: the conversation starts with its first message"
+		return nil
+	}
+	msg := AttachMsg{ConversationID: m.id}
+	if t, ok := attach.TaskOf(m.st.tasks); ok {
+		msg.WorkspaceID = t.WorkspaceID
+	}
+	return func() tea.Msg { return msg }
+}
+
+// onAnswered takes an answer's send: as the composer's, but the draft
+// isn't the answer's.
+func (m *Model) onAnswered(msg sentMsg) tea.Cmd {
+	var busyErr *client.Error
+	switch {
+	case msg.err == nil:
+		m.lastAnswer = nil
+		m.follow = true
+		m.st.sent(*msg.d)
+		m.notice = fmt.Sprintf("answered %q", msg.req.Message)
+		m.render()
+		return m.fetch()
+	case client.Is(msg.err, client.CodeConversationBusy) && errors.As(msg.err, &busyErr):
+		// The turn in flight takes the next message: it is what to look
+		// at, and the card is no longer the one to answer.
+		m.lastAnswer = nil
+		m.st.inView(busyErr.DispatchID)
+		m.follow = true
+		m.busyNote = "not answered: a turn is in flight; answer once it ends"
+		m.render()
+		return m.fetch()
+	case client.Is(msg.err, client.CodeIdempotencyConflict):
+		m.lastAnswer = nil
+		m.sendErr = fmt.Errorf("not answered: %s; answering again uses a new key", clean(msg.err.Error()))
+	case definite(msg.err):
+		m.lastAnswer = nil
+		m.sendErr = fmt.Errorf("not answered: %s", clean(msg.err.Error()))
+	default:
+		// It may have arrived: the same key answers again with the same
+		// Idempotency-Key, so the server takes it once.
+		m.sendErr = fmt.Errorf("maybe not answered: %s; %s answers again, and it can't land twice",
+			clean(msg.err.Error()), msg.answerKey)
+	}
+	m.render()
+	return nil
+}

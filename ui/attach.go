@@ -195,8 +195,21 @@ type (
 // startAttach is the attach key on the list.
 func (a *App) startAttach() tea.Cmd {
 	it, ok := a.home.current()
+	if !ok {
+		return nil
+	}
+	return a.startAttachTo(it.ConversationID, it.WorkspaceID, it.workspace)
+}
+
+// startAttachTo attaches to conversation conv's agent: the attach key on
+// the list, and a conversation's (conversation.AttachMsg). ws is the
+// conversation's workspace, if known, and name what the screens call it.
+func (a *App) startAttachTo(conv, ws, name string) tea.Cmd {
+	if name == "" && ws != "" {
+		name = workspaceName(ws, a.names)
+	}
 	switch {
-	case !ok:
+	case conv == "":
 		return nil
 	case a.attach == nil || a.attach.API == nil:
 		a.notice = "attaching isn't set up"
@@ -205,7 +218,7 @@ func (a *App) startAttach() tea.Cmd {
 		return nil // one at a time
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	st := &starting{ctx: ctx, cancel: cancel, conv: it.ConversationID, name: it.workspace, ws: it.WorkspaceID}
+	st := &starting{ctx: ctx, cancel: cancel, conv: conv, name: name, ws: ws}
 	a.starting = st
 	a.notice = "attaching…"
 	api := a.attach.API
@@ -721,13 +734,22 @@ func (a *App) dialogLines() []string {
 // dialogOverflow is how many of the dialog's lines don't fit the screen:
 // how far it scrolls.
 func (a *App) dialogOverflow() int {
-	return max(0, len(a.dialogLines())-a.bodyHeight())
+	return max(0, len(a.dialogLines())-a.dialogHeight())
+}
+
+// dialogHeight is the lines the dialog has: the list's, or over a
+// conversation, its window's between its header and its footer.
+func (a *App) dialogHeight() int {
+	if a.conv != nil {
+		return max(1, a.conversationHeight()-2)
+	}
+	return a.bodyHeight()
 }
 
 // dialogBody is the part of the dialog's lines on screen, in the list's
-// place.
+// place, or the conversation's.
 func (a *App) dialogBody() []string {
-	height := a.bodyHeight()
+	height := a.dialogHeight()
 	lines := a.dialogLines()
 	a.dialog.offset = max(0, min(a.dialog.offset, a.dialogOverflow()))
 	lines = lines[a.dialog.offset:]
@@ -749,7 +771,7 @@ func (a *App) scrollDialog(msg tea.KeyPressMsg) bool {
 	if !ok {
 		return false
 	}
-	d, page := a.dialog, max(1, a.bodyHeight()-1)
+	d, page := a.dialog, max(1, a.dialogHeight()-1)
 	switch act {
 	case keymap.Up:
 		d.offset--

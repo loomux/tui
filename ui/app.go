@@ -203,6 +203,8 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		cmd = a.updateConversation(tea.WindowSizeMsg{Width: a.width, Height: a.conversationHeight()})
 	case conversation.BackMsg:
 		cmd = a.leaveConversation()
+	case conversation.AttachMsg:
+		cmd = a.startAttachTo(msg.ConversationID, msg.WorkspaceID, "")
 	case conversation.SignedOutMsg:
 		a.signOut(msg.Err)
 	case pageMsg:

@@ -1,0 +1,40 @@
+ loomux · test · cc-hub                                                                                 ● live   ?=help
+ you · 12:01
+   fix the flaky ConversationPage test
+
+ loomux · 12:03
+   I fixed two things:
+
+   • the  retry  loop
+   • the timeout
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+ ? Run this command on box-1?
+   systemctl restart nginx
+   in web · waits until 12:19
+ y yes  n no
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+ ● awaiting input   claude-code                                                                                   12:03
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+> i writes a message
+ i write  esc back  p transcript  q quit  k/j scroll

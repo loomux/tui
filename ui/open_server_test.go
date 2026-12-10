@@ -108,13 +108,18 @@ func newLiveApp(t *testing.T) *liveApp {
 	return r
 }
 
-func (r *liveApp) start(o Options) {
+// start runs the app made from o, after setup, if any, has set what a
+// test stands in for.
+func (r *liveApp) start(o Options, setup ...func(*App)) {
 	r.t.Helper()
 	o.Profile, o.API = "test", r.api
 	if o.Store == nil {
 		o.Store, o.Account, o.Token = r.store, r.account, r.token
 	}
 	r.app = &watched{App: New(o)}
+	for _, f := range setup {
+		f(r.app.App)
+	}
 	// The list polls at the start and on Refresh only, so that what a
 	// test sees is the conversation's doing and not the next poll's.
 	r.app.tick = func(time.Duration, func(time.Time) tea.Msg) tea.Cmd { return nil }

@@ -135,6 +135,22 @@ The header says `● live` while the stream is connected, and
 - `x` (or `ctrl+c`, also while writing) cancels the turn in flight, after
   a `y`.
 - `T` takes the conversation back from the terminal driving it.
+- A card under the transcript shows what the conversation waits on you
+  for, with the keys that answer it:
+  - an agent stopped at a permission, question or trust prompt: `1`-`9`
+    chooses an option, `y` and `n` answer yes and no, `r` writes your own
+    answer in the composer, and `a` attaches instead;
+  - an offer waiting for a yes (run a command, install an agent, clone a
+    repository, create a machine): `y` or `n`, which the server takes as
+    the answer to that offer only, never to a later one;
+  - an agent the server stopped at a sign-in screen, a usage limit or an
+    API error: what its pane shows, the reset time of a limit, and `a`
+    to attach and sign in or look.
+
+  Each key sends the message the server reads as that answer. An answer
+  that may not have arrived goes again with the same `Idempotency-Key`
+  when you press its key again, so it lands once.
+- `a` attaches to the conversation's agent, as on the list.
 - Scrolling up to the top loads older messages.
 - `p` shows a task's transcript: what was sent to the agent, its answer
   and its pane at the end of each turn.
@@ -142,9 +158,9 @@ The header says `● live` while the stream is connected, and
   `ctrl+c` here cancels a turn rather than quitting.
 - `?` shows the keys in effect.
 
-Answering a prompt and attaching or opening the browser from this screen
-aren't here yet. When the server no longer accepts the token, the
-conversation closes, and the list says to sign in again.
+Watching and opening the browser from this screen aren't here yet. When
+the server no longer accepts the token, the conversation closes, and the
+list says to sign in again.
 
 ## Configuration
 

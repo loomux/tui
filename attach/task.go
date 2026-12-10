@@ -22,11 +22,8 @@ func TaskOf(tasks []client.Task) (client.Task, bool) {
 				open = t
 			}
 		case client.TaskFailed:
-			switch t.ErrorClass {
-			case "login_required", "agent_rate_limited", "agent_api_error":
-				if newer(t, kept) {
-					kept = t
-				}
+			if client.PaneKept(t.ErrorClass) && newer(t, kept) {
+				kept = t
 			}
 		}
 	}

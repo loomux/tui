@@ -2,6 +2,7 @@ package conversation
 
 import (
 	"flag"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -125,4 +126,26 @@ func TestGoldenConversationSmallest(t *testing.T) {
 	h := opened(t, chat())
 	h.send(tea.WindowSizeMsg{Width: 60, Height: 15})
 	checkGolden(t, "conversation-60x15", h)
+}
+
+// The cards (the design's "Testing": a needs-attention card and an offer
+// card at 80x24 and 120x40), and a failed task's.
+func TestGoldenCards(t *testing.T) {
+	cards := map[string]func() *client.Conversation{
+		"card-attention": func() *client.Conversation { return prompted(permission()) },
+		"card-offer":     offered,
+		"card-failed": func() *client.Conversation {
+			return failed(client.ClassAgentRateLimited, `agent "claude-code" on box-1 hit its usage limit, resets 5pm (Europe/Paris)`,
+				"⎿  Claude usage limit reached. Your limit will reset at 5pm (Europe/Paris).")
+		},
+	}
+	for name, conv := range cards {
+		for _, size := range [][2]int{{80, 24}, {120, 40}} {
+			name := fmt.Sprintf("%s-%dx%d", name, size[0], size[1])
+			t.Run(name, func(t *testing.T) {
+				h := opened(t, conv(), func(o *Options) { o.Width, o.Height = size[0], size[1] })
+				checkGolden(t, name, h)
+			})
+		}
+	}
 }
