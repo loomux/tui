@@ -44,6 +44,9 @@ type attachEnv struct {
 	// its answer goes out.
 	refuse func(*http.Request) int
 	after  func(*http.Request)
+	// envelope, when set, is the body refuse answers with: else a
+	// not_found's.
+	envelope string
 }
 
 func newAttachEnv(t *testing.T, opts ...apitest.Option) *attachEnv {
@@ -58,7 +61,11 @@ func newAttachEnv(t *testing.T, opts ...apitest.Option) *attachEnv {
 			if status := e.refuse(r); status != 0 {
 				w.Header().Set("Content-Type", "application/json")
 				w.WriteHeader(status)
-				_, _ = w.Write([]byte(`{"error":"not found","code":"not_found"}`))
+				body := `{"error":"not found","code":"not_found"}`
+				if e.envelope != "" {
+					body = e.envelope
+				}
+				_, _ = w.Write([]byte(body))
 				return
 			}
 		}
@@ -287,6 +294,7 @@ func TestAttachUsage(t *testing.T) {
 		{"attach", "--task", ""},
 		{"attach", ""},
 		{"attach", "--nope", "a"},
+		{"attach", "--watch", "--force", "a"},
 	} {
 		code, stdout, stderr := loomux(args...)
 		if code != 2 || stdout != "" || !strings.HasPrefix(stderr, "usage: loomux") || !strings.Contains(stderr, "attach") {

@@ -61,6 +61,8 @@ type AttachMsg struct {
 	// WorkspaceID is the workspace of the task attaching would choose,
 	// when the screen knows it: the root names a tmux window after it.
 	WorkspaceID string
+	// Watch asks to watch it read-only instead: the watch key.
+	Watch bool
 }
 
 type cardKind int
@@ -547,13 +549,18 @@ func (m *Model) pendingText() bool {
 	return m.textPending != nil
 }
 
-// attach asks the root to attach to the conversation's agent.
-func (m *Model) attach() tea.Cmd {
+// attach asks the root to attach to the conversation's agent, or with
+// watch to watch it.
+func (m *Model) attach(watch bool) tea.Cmd {
 	if m.id == "" {
-		m.notice = "nothing to attach to yet: the conversation starts with its first message"
+		verb := "attach to"
+		if watch {
+			verb = "watch"
+		}
+		m.notice = "nothing to " + verb + " yet: the conversation starts with its first message"
 		return nil
 	}
-	msg := AttachMsg{ConversationID: m.id}
+	msg := AttachMsg{ConversationID: m.id, Watch: watch}
 	if t, ok := attach.TaskOf(m.st.tasks); ok {
 		msg.WorkspaceID = t.WorkspaceID
 	}

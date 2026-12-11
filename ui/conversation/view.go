@@ -471,7 +471,7 @@ func (m *Model) taskLine(t client.Task) string {
 	case t.Status == client.TaskFailed:
 		detail = strings.Join(nonEmpty(line(t.ErrorClass), line(t.FailureReason)), ": ")
 	}
-	for _, part := range nonEmpty(name, detail) {
+	for _, part := range nonEmpty(name, detail, watchedFrom(t.WatchHolds)) {
 		left += "  " + part
 	}
 	when := faint.Render(m.clock(t.UpdatedAt))
@@ -479,6 +479,25 @@ func (m *Model) taskLine(t client.Task) string {
 		when = "" // the reason matters more than the time
 	}
 	return row(left, when, m.width)
+}
+
+// watchedFrom names who watches a task read-only (its watch holds),
+// as the web shows it next to the holder: "👁 watched from laptop".
+func watchedFrom(holds []client.Hold) string {
+	var who []string
+	for _, h := range holds {
+		name := cmp.Or(line(h.ClientLabel), line(h.ClientKind), "a client")
+		if !slices.Contains(who, name) {
+			who = append(who, name)
+		}
+	}
+	switch {
+	case len(who) == 0:
+		return ""
+	case len(who) > 2:
+		return fmt.Sprintf("👁 watched from %d clients", len(who))
+	}
+	return "👁 watched from " + strings.Join(who, " and ")
 }
 
 // clock is a time as the transcript tells it: the hour and minute, with

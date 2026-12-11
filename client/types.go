@@ -70,10 +70,8 @@ type ConversationSummary struct {
 	WorkspaceID    string    `json:"workspace_id"`
 	UpdatedAt      time.Time `json:"updated_at"`
 
-	// HeldBy and PendingConfirmationID are S6's additions to a list row.
-	// Watchers (S10) is in the pinned server's contract but not in
-	// testdata/uses.txt: nothing relies on it yet, and the S10 ticket
-	// adds its line.
+	// HeldBy and PendingConfirmationID are S6's additions to a list row,
+	// Watchers S10's.
 	//
 	// HeldBy is who drives one of the conversation's tasks from a
 	// terminal (its active drive hold), or nil.
@@ -81,7 +79,8 @@ type ConversationSummary struct {
 	// PendingConfirmationID is the offer the conversation waits on a yes
 	// or no to, or "".
 	PendingConfirmationID string `json:"pending_confirmation_id"`
-	// Watchers counts the watch holds on the conversation's tasks.
+	// Watchers counts the watch holds on the conversation's tasks: the
+	// sessions looking at its agent read-only. Zero when none.
 	Watchers int `json:"watchers"`
 }
 
@@ -139,6 +138,9 @@ type Task struct {
 
 	// Hold is the task's active drive hold (S6), or nil.
 	Hold *Hold `json:"hold"`
+	// WatchHolds are the task's active watch holds (S10), oldest first:
+	// who looks at its pane read-only. A watcher is never Hold.
+	WatchHolds []Hold `json:"watch_holds"`
 }
 
 // Attention is the prompt a needs-attention task is stopped at.
@@ -248,7 +250,9 @@ type Hold struct {
 // TakeoverRequest is POST /tasks/{id}/takeover's body.
 type TakeoverRequest struct {
 	// Mode is ModeDrive (the default) or ModeWatch. A server without
-	// watch holds answers a watch with CodeUnsupportedMode.
+	// watch holds answers a watch with CodeUnsupportedMode, and one that
+	// has no read-only command for the task's machine with
+	// CodeWatchUnsupported. Check the granted hold's Mode all the same.
 	Mode string `json:"mode,omitempty"`
 	// ClientLabel names this client to other clients ("laptop").
 	ClientLabel string `json:"client_label,omitempty"`

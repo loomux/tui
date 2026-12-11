@@ -29,8 +29,10 @@ var (
 
 // attachMain is `loomux attach`: takeover → the attach command on this
 // terminal → heartbeat → release, with no screens (package attach, and
-// the design's "Suspending and resuming the TUI"). Its exit status is 0
-// when the person was attached and the hold released, 2 for a usage
+// the design's "Suspending and resuming the TUI"). With --watch it takes
+// a watch hold and runs the read-only command, and on the person's
+// detach asks whether to drive the task. Its exit status is 0 when the
+// person was attached and the hold released, 2 for a usage
 // error, 128 plus the signal's number when a signal ended it, and 1
 // otherwise.
 func attachMain(args []string, stdout, stderr io.Writer) int {
@@ -39,8 +41,10 @@ func attachMain(args []string, stdout, stderr io.Writer) int {
 	profile := fs.String("profile", "", "")
 	task := fs.String("task", "", "")
 	force := fs.Bool("force", false, "")
+	watch := fs.Bool("watch", false, "")
 	keepOpen := fs.Bool("keep-open", false, "")
-	if err := fs.Parse(args); err != nil {
+	if err := fs.Parse(args); err != nil || (*force && *watch) {
+		// A watch takes the task from nobody: force is for driving it.
 		fmt.Fprint(stderr, usage)
 		return 2
 	}
@@ -58,7 +62,7 @@ func attachMain(args []string, stdout, stderr io.Writer) int {
 
 	ctx, signalled, stop := attach.Signals(context.Background())
 	defer stop()
-	err := runAttach(ctx, *profile, *task, id, *force, stdout, stderr)
+	err := runAttach(ctx, *profile, *task, id, *force, *watch, stdout, stderr)
 	if sig := signalled(); sig != nil {
 		// The hold was released on the way out, unless that failed.
 		var rel *attach.ReleaseError
@@ -89,7 +93,7 @@ func attachMain(args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
-func runAttach(ctx context.Context, profile, taskID, id string, force bool, stdout, stderr io.Writer) (err error) {
+func runAttach(ctx context.Context, profile, taskID, id string, force, watch bool, stdout, stderr io.Writer) (err error) {
 	s, err := signIn(profile, stderr)
 	if err != nil {
 		return err
@@ -107,36 +111,84 @@ func runAttach(ctx context.Context, profile, taskID, id string, force bool, stdo
 	opts := attach.Options{
 		Config: attach.Config{Prefer: s.cfg.Attach.Prefer, KubectlContext: s.cfg.Attach.Kubectl.Context},
 		Force:  force,
+		Watch:  watch,
 	}
 	sess, err := attach.Take(ctx, c, taskID, opts)
-	var held *client.Error
-	if errors.As(err, &held) && held.Code == client.CodeTaskHeld && !opts.Force {
-		// Another session has the task: taking it detaches that client,
-		// so it is the person's call.
-		fmt.Fprintln(stderr, attach.HeldLine(held.Hold))
-		if !attach.Ask(ctx, stdin, stderr, "Take it over? That client is detached.", false) {
-			return errors.New("left with its holder: nothing was taken")
-		}
-		opts.Force = true
-		sess, err = attach.Take(ctx, c, taskID, opts)
-	}
 	if err != nil {
-		return err
+		if sess, err = askHeld(ctx, c, taskID, opts, err, stderr); err != nil {
+			return err
+		}
 	}
 
-	res, err := sess.Run(ctx, attach.Terminal{In: stdin, Out: stdout, Err: stderr,
+	for {
+		res, err := sess.Run(ctx, terminal(stdout, stderr))
+		if err != nil {
+			return err
+		}
+		if res.Drive {
+			// Done watching, the person drives: the drive hold is taken,
+			// then the watch given back (attach.Session.Upgrade).
+			if sess, err = sess.UpgradeAsking(ctx, func(h *client.Hold) bool {
+				return takeOver(ctx, h, stderr)
+			}); err != nil {
+				return err
+			}
+			if sess.KeptWatch != nil {
+				fmt.Fprintln(stderr, "loomux: the watch you left: "+sess.KeptWatch.Error())
+			}
+			continue
+		}
+		fmt.Fprintln(stderr, detachedLine(sess, res))
+		return nil
+	}
+}
+
+// askHeld asks, when err says another session drives the task, whether
+// to take it over: taking it detaches that client, so it is the person's
+// call. A yes takes it with force. Any other err is returned as it is.
+func askHeld(ctx context.Context, c *client.Client, taskID string, opts attach.Options, err error, stderr io.Writer) (*attach.Session, error) {
+	var held *client.Error
+	if !errors.As(err, &held) || held.Code != client.CodeTaskHeld || opts.Force {
+		return nil, err
+	}
+	if !takeOver(ctx, held.Hold, stderr) {
+		return nil, attach.ErrLeftWithHolder
+	}
+	opts.Force = true
+	return attach.Take(ctx, c, taskID, opts)
+}
+
+// takeOver names who drives the task and asks whether to take it from
+// them.
+func takeOver(ctx context.Context, h *client.Hold, stderr io.Writer) bool {
+	fmt.Fprintln(stderr, attach.HeldLine(h))
+	return attach.Ask(ctx, stdin, stderr, "Take it over? That client is detached.", false)
+}
+
+// terminal is this terminal, for the attach command, with the questions
+// an attach asks on it.
+func terminal(stdout, stderr io.Writer) attach.Terminal {
+	return attach.Terminal{In: stdin, Out: stdout, Err: stderr,
 		Offer: func(ctx context.Context, _ attach.Attempt, next attach.Command) bool {
 			return attach.Ask(ctx, stdin, stderr, fmt.Sprintf("Try %s (%s)?", next.Via, next), true)
-		}})
-	if err != nil {
-		return err
+		},
+		Drive: func(ctx context.Context) bool {
+			return attach.Ask(ctx, stdin, stderr, "Drive it now? Your keys then reach the agent, and automation waits until you detach.", false)
+		}}
+}
+
+// detachedLine is the line an attach ends with: the hold released, and the
+// task's status after.
+func detachedLine(s *attach.Session, res attach.Result) string {
+	switch {
+	case s.Watching() && res.Status != "":
+		return "stopped watching: the watch hold is released, and the task is " + attach.Clean(res.Status)
+	case s.Watching():
+		return "stopped watching: the watch hold is released"
+	case res.Status != "":
+		return "detached: the hold is released and the task is " + attach.Clean(res.Status)
 	}
-	if res.Status != "" {
-		fmt.Fprintf(stderr, "detached: the hold is released and the task is %s\n", attach.Clean(res.Status))
-	} else {
-		fmt.Fprintln(stderr, "detached: the hold is released")
-	}
-	return nil
+	return "detached: the hold is released"
 }
 
 // signedIn is a client of a profile's server, made with its stored

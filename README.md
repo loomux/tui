@@ -16,7 +16,7 @@ the web client.
 **Pre-release, not usable yet.** So far there are `loomux login`,
 `loomux logout` and `loomux version`, plus the config file, the token
 stores, the keymap, the list of conversations (from which, or with
-`loomux attach`, a terminal attaches to an agent), the conversation
+`loomux attach`, a terminal attaches to an agent or watches it), the conversation
 screen, and `loomux open`, which starts on it. Chat is added ticket by
 ticket, following the build plan in the design: a conversation can be
 read so far, not answered.
@@ -93,13 +93,15 @@ workspace, the first message and how long ago it last changed.
   workspace or status. `enter` keeps the filter, `esc` clears it.
 - `enter` opens the conversation: see
   [A conversation](#a-conversation).
-- `a` attaches to the conversation's agent: see
-  [Attaching to an agent](#attaching-to-an-agent).
+- `a` attaches to the conversation's agent, and `w` watches it
+  read-only: see [Attaching to an agent](#attaching-to-an-agent) and
+  [Watching an agent](#watching-an-agent).
 - `o` opens the conversation in the browser. Over ssh, or with no
   display, the list shows the link to copy instead.
 - A conversation driven from another terminal shows `⌨ held:` and that
   terminal's name. `T` takes it back: the server detaches that terminal,
-  and the task takes messages again.
+  and the task takes messages again. One that clients watch read-only
+  says how many: `running, 2 watching`.
 - `n` starts a new conversation: see [A conversation](#a-conversation).
   With the filter kept on a workspace's name, its first message names
   that workspace to the router, which still decides where it goes.
@@ -150,7 +152,9 @@ The header says `● live` while the stream is connected, and
   Each key sends the message the server reads as that answer. An answer
   that may not have arrived goes again with the same `Idempotency-Key`
   when you press its key again, so it lands once.
-- `a` attaches to the conversation's agent, as on the list.
+- `a` attaches to the conversation's agent, and `w` watches it, as on
+  the list. A task's line names who watches it: `👁 watched from
+  laptop`.
 - Scrolling up to the top loads older messages.
 - `p` shows a task's transcript: what was sent to the agent, its answer
   and its pane at the end of each turn.
@@ -158,7 +162,7 @@ The header says `● live` while the stream is connected, and
   `ctrl+c` here cancels a turn rather than quitting.
 - `?` shows the keys in effect.
 
-Watching and opening the browser from this screen aren't here yet. When
+Opening the browser from this screen isn't here yet. When
 the server no longer accepts the token, the conversation closes, and the
 list says to sign in again.
 
@@ -376,6 +380,39 @@ is named, with a question (`y` or `n`) before it is taken. A server that
 can't attach yet, and a machine that can run none of the commands, get
 the commands as text. `esc` stops an attach that is still starting.
 
+## Watching an agent
+
+`w` on a conversation, or `loomux attach --watch`, looks at its agent
+read-only: the same tmux session as an attach, but your keys don't reach
+the agent, and its window keeps its size.
+
+```sh
+loomux attach --watch CONVERSATION
+loomux attach --watch --task TASK
+```
+
+- **Nothing stops for you.** The agent keeps working and the router
+  keeps typing into its pane: a watch takes no turn and changes no
+  status. A task someone else drives can be watched too, without taking
+  it from them. Other clients show who watches.
+- **Under a watch hold,** renewed and released like an attach's. When it
+  ends another way, `loomux` ends the watch and says how.
+- **Only read-only commands.** `loomux` runs a command for a watch only
+  when the server answered with a watch hold, and only one that does
+  nothing but attach read-only to the task's session: `tmux -L <socket>
+  attach -r -t <session>`, run directly, through `ssh` (no options but
+  `-p` and `-t`) or through `kubectl exec … --` or `docker exec`. A
+  command with anything more (a second command, a shell around it, an
+  option that runs something) is skipped, and says why. A server that answers otherwise (one from
+  before watch holds) gets its hold back at once, and `loomux` says
+  `this server can't watch yet: upgrade it, or attach to drive`. A
+  machine whose plugin has no read-only command gets the server's own
+  text, which names the plugin and what to do.
+- **Driving after watching.** When you detach from a watch, `loomux` asks
+  `Drive it now?`. A yes takes the task to drive, then gives the watch
+  back, and attaches again, writable. `a` on the list does the same for a
+  task it opened a watch window for: it closes that window first.
+
 ### Settings
 
 `[attach]` in the config file chooses how the list attaches and among the
@@ -395,7 +432,7 @@ Without `prefer`, every way in the server gives is tried in the server's
 order: the plugin's first, then ssh. With it, a way it leaves out isn't
 used.
 
-`loomux attach` exits 0 when you were attached and the hold was released,
+`loomux attach` (with `--watch` too) exits 0 when you were attached and the hold was released,
 128 plus the signal's number when a signal ended it, 2 for a usage error
 and 1 for anything else. With `--keep-open` it waits for enter after a
 failure, and after `ctrl+c` when the hold couldn't be released, so that a

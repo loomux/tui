@@ -124,11 +124,14 @@ type App struct {
 	exec        func(tea.ExecCommand, tea.ExecCallback) tea.Cmd
 	newWindow   func(ctx context.Context, name string, env, argv []string) (id string, err error)
 	closeWindow func(ctx context.Context, id string) error
-	starting    *starting       // the attach on its way, if one is
-	dialog      *dialog         // its question or text, in the list's place
-	held        held            // a hold taken and not yet attached with
-	window      opened          // a tmux window opened and not yet shown as such
-	unshown     inflight.Errors // releases that failed and requests' 401s, not yet said
+	starting    *starting // the attach on its way, if one is
+	dialog      *dialog   // its question or text, in the list's place
+	held        held      // a hold taken and not yet attached with
+	window      opened    // a tmux window opened and not yet shown as such
+	// watchWindows are the watch windows the list opened, by task: a
+	// drive of the task closes its window first.
+	watchWindows map[string]string
+	unshown      inflight.Errors // releases that failed and requests' 401s, not yet said
 	// work counts the list's and its conversation's requests in flight:
 	// Close waits for them, for a 401.
 	work inflight.Group
@@ -181,9 +184,11 @@ func New(o Options) *App {
 		exec:        tea.Exec,
 		newWindow:   tmuxNewWindow,
 		closeWindow: tmuxKillWindow,
-		closeWait:   closeWait,
-		reqCtx:      reqCtx,
-		reqCancel:   reqCancel,
+
+		watchWindows: map[string]string{},
+		closeWait:    closeWait,
+		reqCtx:       reqCtx,
+		reqCancel:    reqCancel,
 	}
 }
 
@@ -207,7 +212,7 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// Only from the conversation still open: a key's message can
 		// arrive after the screen it was pressed on was left.
 		if a.conv != nil && a.conv.ID() == msg.ConversationID {
-			cmd = a.startAttachTo(msg.ConversationID, msg.WorkspaceID, "")
+			cmd = a.startAttachTo(msg.ConversationID, msg.WorkspaceID, "", msg.Watch)
 		}
 	case conversation.SignedOutMsg:
 		a.signOut(msg.Err)
@@ -280,11 +285,6 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	return a, cmd
 }
 
-// notYet names the list's actions that later tickets add.
-var notYet = map[keymap.Action]string{
-	keymap.Watch: "watching",
-}
-
 func (a *App) listKey(msg tea.KeyPressMsg) tea.Cmd {
 	act, _, ok := a.keys.Lookup(keymap.ListScreen, msg.String())
 	if !ok {
@@ -317,7 +317,9 @@ func (a *App) listKey(msg tea.KeyPressMsg) tea.Cmd {
 		a.screen = keymap.HelpScreen
 		a.helpOffset = 0
 	case keymap.Attach:
-		return a.startAttach()
+		return a.startAttach(false)
+	case keymap.Watch:
+		return a.startAttach(true)
 	case keymap.Open:
 		return a.openConversation()
 	case keymap.Browser:
@@ -329,10 +331,6 @@ func (a *App) listKey(msg tea.KeyPressMsg) tea.Cmd {
 	case keymap.Quit, keymap.Exit:
 		a.quitting = true
 		return tea.Quit
-	default:
-		if what, ok := notYet[act]; ok {
-			a.notice = what + " isn't in this version yet"
-		}
 	}
 	return nil
 }

@@ -10,6 +10,7 @@ package attach
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -47,7 +48,11 @@ type world struct {
 	// front, when set, decides the fate of a request before the server
 	// sees it: a status to answer with, or 0 to let it through.
 	front atomic.Pointer[func(*http.Request) int]
+	// envelope, when set, is the code and text the front answers with.
+	envelope atomic.Pointer[envelope]
 }
+
+type envelope struct{ code, message string }
 
 func newWorld(t *testing.T, opts ...apitest.Option) *world {
 	t.Helper()
@@ -57,9 +62,13 @@ func newWorld(t *testing.T, opts ...apitest.Option) *world {
 	front := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
 		if f := w.front.Load(); f != nil {
 			if status := (*f)(r); status != 0 {
+				code, message := client.DefaultCode(status), "the front answered"
+				if e := w.envelope.Load(); e != nil {
+					code, message = e.code, e.message
+				}
 				rw.Header().Set("Content-Type", "application/json")
 				rw.WriteHeader(status)
-				_, _ = rw.Write([]byte(`{"error":"the front answered","code":"` + client.DefaultCode(status) + `"}`))
+				_ = json.NewEncoder(rw).Encode(map[string]string{"error": message, "code": code})
 				return
 			}
 		}

@@ -118,6 +118,11 @@ const (
 	EventTaskUpdate     = "task_update"
 	EventMessageAdded   = "message_added"
 	EventDispatchUpdate = "dispatch_update"
+	// EventTaskHold: who drives a task or watches it changed (a hold
+	// taken, renewed into another, released or expired). Its data (the
+	// task's hold and watch_holds) isn't decoded: fetch the conversation,
+	// which has them, the way message_added is fetched.
+	EventTaskHold = "task_hold"
 )
 
 // TaskUpdate is a task_update event: the conversation's most recently
