@@ -405,6 +405,13 @@ func optionLike(a *client.Attention, prefix string) int {
 // answerKey answers the card shown with an answering key: yes, no, an
 // option (the choose key at index i is option i+1) or reply.
 func (m *Model) answerKey(action keymap.Action, i int, key string) tea.Cmd {
+	return m.answerKeyAsked(action, i, key, "")
+}
+
+// answerKeyAsked is answerKey; askedFor is the card a warn profile's
+// question was answered yes for. The answer goes only to that card: if
+// another shows by the yes, nothing is sent.
+func (m *Model) answerKeyAsked(action keymap.Action, i int, key, askedFor string) tea.Cmd {
 	if m.signedOut {
 		return nil
 	}
@@ -470,6 +477,20 @@ func (m *Model) answerKey(action keymap.Action, i int, key string) tea.Cmd {
 	if m.sending {
 		m.notice = "sending…"
 		return nil
+	}
+	if m.warn {
+		switch {
+		case askedFor == "":
+			what := fmt.Sprintf("answer %q", text)
+			if c.kind == offerCard {
+				what = fmt.Sprintf("answer %q to the offer", text)
+			}
+			card := c.id()
+			return m.ask(what, "not answered", func() tea.Cmd { return m.answerKeyAsked(action, i, key, card) })
+		case askedFor != c.id():
+			m.notice = "not answered: what it asks changed while you confirmed; answer again"
+			return nil
+		}
 	}
 	req := client.SendRequest{ConversationID: m.id, Message: text}
 	if c.kind == offerCard {

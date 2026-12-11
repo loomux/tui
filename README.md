@@ -188,6 +188,18 @@ warn = true
   `default_profile` choose the profile, and a config with a single
   profile uses it. `LOOMUX_SERVER` overrides the profile's server URL. It
   also works with no config file, as profile `default`.
+- **Production profiles.** `warn = true` marks a profile you don't
+  want to act on by accident. Its name is drawn in the header in a
+  warning colour (`⚠ prod`), and sending a message (answering a card
+  too), attaching, watching and taking back each ask first: `On prod:
+  send this message. Continue? y/N`. Only `y` goes on (the keymap's
+  `yes`, if it is one printable key: never enter, space or tab, which
+  you may press again as the question comes up). A question never takes
+  the place of one already on screen: an attach whose agent is found
+  while you answer another is dropped, and says so. Reading asks
+  nothing. `loomux attach` asks too; `--yes` skips the question for a
+  caller that asked already, as the list does before it opens an
+  attach's tmux window.
 - **HTTPS only.** A server URL must be `https://`. `http://` is accepted
   only for `localhost` and loopback addresses. A URL without a scheme is
   refused, and the error suggests the `https://` form.

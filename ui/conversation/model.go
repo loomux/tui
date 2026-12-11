@@ -73,6 +73,10 @@ type Options struct {
 	WorkspaceHint string
 	// Profile names the profile in the header, as the list does.
 	Profile string
+	// Warn marks a production profile (the config's warn = true): the
+	// header names it in a warning colour, and sending a message (an
+	// answer too) and taking back ask first.
+	Warn bool
 	// Title names the conversation in the header: its workspace, or
 	// what the list shows for it. Without one, the start of the id.
 	Title string
@@ -143,6 +147,7 @@ type Model struct {
 	id      string
 	inst    uint64
 	profile string
+	warn    bool
 	title   string
 	keys    *keymap.Map
 	now     func() time.Time
@@ -231,6 +236,7 @@ func New(o Options) *Model {
 		id:      o.ID,
 		inst:    instances.Add(1),
 		profile: line(o.Profile),
+		warn:    o.Warn,
 		title:   line(o.Title),
 		keys:    o.Keys,
 		now:     o.Now,
@@ -582,6 +588,8 @@ var later = map[keymap.Action]string{
 func (m *Model) onKey(msg tea.KeyPressMsg) tea.Cmd {
 	m.notice = ""
 	switch {
+	case m.asking != nil:
+		return m.onAskKey(msg)
 	case m.confirming != "":
 		return m.onConfirmKey(msg)
 	case m.help:

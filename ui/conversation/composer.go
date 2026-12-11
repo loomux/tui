@@ -15,8 +15,11 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"charm.land/bubbles/v2/textarea"
 	tea "charm.land/bubbletea/v2"
@@ -70,6 +73,9 @@ type composer struct {
 	// sendLines are sendErr or busyNote as drawn.
 	sendLines []string
 
+	// asking is a warn profile's question before an action, while it
+	// waits for a yes.
+	asking *question
 	// confirming is the turn whose cancel waits for a yes; cancelling
 	// says a cancel is in flight, and takingBack a take back.
 	confirming string
@@ -170,7 +176,7 @@ func (m *Model) onComposerKey(msg tea.KeyPressMsg) tea.Cmd {
 
 // onPaste puts pasted text in the draft while writing.
 func (m *Model) onPaste(msg tea.PasteMsg) tea.Cmd {
-	if !m.composing || m.confirming != "" {
+	if !m.composing || m.confirming != "" || m.asking != nil {
 		return nil
 	}
 	var cmd tea.Cmd
@@ -182,7 +188,12 @@ func (m *Model) onPaste(msg tea.PasteMsg) tea.Cmd {
 // submit sends the draft. The same message as the last send goes again
 // as that send went: its key, and its conversation (none for a new
 // conversation's first message, as the server asks of a retry).
-func (m *Model) submit() tea.Cmd {
+func (m *Model) submit() tea.Cmd { return m.submitAsked(false) }
+
+// submitAsked is submit; asked says a warn profile's question was
+// answered yes, so it doesn't ask again. Every check runs again after
+// the yes: the conversation may have moved on while it was asked.
+func (m *Model) submitAsked(asked bool) tea.Cmd {
 	// The message goes as typed: whitespace only decides whether there is
 	// one (an indented snippet keeps its first line's indentation).
 	text := m.draft.Value()
@@ -218,6 +229,9 @@ func (m *Model) submit() tea.Cmd {
 			m.notice = "the window is too short to show what it asks: make it taller to answer"
 			return nil
 		}
+	}
+	if m.warn && !asked {
+		return m.ask("send this message", "not sent", func() tea.Cmd { return m.submitAsked(true) })
 	}
 	m.textPending = nil
 	var req client.SendRequest
@@ -335,12 +349,44 @@ func (m *Model) askCancel() {
 	m.render()
 }
 
+// question is a warn profile's question before an action (the design's
+// "Production profile"): what the action does, what to say on a no, and
+// the action.
+type question struct {
+	what, no string
+	yes      func() tea.Cmd
+}
+
+// ask runs do at once on a profile without warn. On a warn profile it
+// asks first, in the footer: "on prod: send this message. Continue?".
+// The yes key runs do; any other key is a no.
+func (m *Model) ask(what, no string, do func() tea.Cmd) tea.Cmd {
+	if !m.warn {
+		return do()
+	}
+	m.asking = &question{what: what, no: no, yes: do}
+	m.render()
+	return nil
+}
+
+// onAskKey answers a warn profile's question.
+func (m *Model) onAskKey(msg tea.KeyPressMsg) tea.Cmd {
+	q := m.asking
+	m.asking = nil
+	if Confirms(m.keys, msg.String()) {
+		return q.yes()
+	}
+	m.notice = q.no
+	m.render()
+	return nil
+}
+
 // onConfirmKey answers the cancel's question: the yes key cancels, any
 // other key doesn't.
 func (m *Model) onConfirmKey(msg tea.KeyPressMsg) tea.Cmd {
 	id := m.confirming
 	m.confirming = ""
-	if action, _, ok := m.keys.Lookup(keymap.ConversationScreen, msg.String()); ok && action == keymap.Yes {
+	if Confirms(m.keys, msg.String()) {
 		return m.cancelTurn(id)
 	}
 	m.notice = "not cancelled"
@@ -392,7 +438,12 @@ func (m *Model) onCancelled(msg cancelMsg) tea.Cmd {
 // each of its held tasks is released without a hold id, the API's Take
 // back. The server detaches the holder's terminal and hands the task
 // back.
-func (m *Model) takeBack() tea.Cmd {
+func (m *Model) takeBack() tea.Cmd { return m.takeBackAsked(false) }
+
+// takeBackAsked is takeBack; asked says a warn profile's question was
+// answered yes. It asks only when there is something to take back, and
+// looks again after the yes.
+func (m *Model) takeBackAsked(asked bool) tea.Cmd {
 	tasks := HeldTasks(m.st.tasks)
 	switch {
 	case m.takingBack:
@@ -401,6 +452,8 @@ func (m *Model) takeBack() tea.Cmd {
 	case len(tasks) == 0:
 		m.notice = "nothing to take back: it isn't driven from a terminal"
 		return nil
+	case m.warn && !asked:
+		return m.ask("take it back from the terminal driving it", "not taken back", func() tea.Cmd { return m.takeBackAsked(true) })
 	}
 	m.takingBack = true
 	m.notice = "taking it back…"
@@ -471,12 +524,42 @@ func HeldTasks(tasks []client.Task) []client.Task {
 
 // signedOutComposer stops what the composer had going.
 func (m *Model) signedOutComposer() {
-	m.sending, m.cancelling, m.takingBack, m.confirming = false, false, false, ""
+	m.sending, m.cancelling, m.takingBack, m.confirming, m.asking = false, false, false, "", nil
 	m.composing = false
 	m.draft.Blur()
 }
 
 // first is an action's first key, or "" when it has none.
+// Asking reports whether the screen has a question up (a warn
+// profile's, or the cancel's): the next key is its answer, so nothing
+// else may put a question over it.
+func (m *Model) Asking() bool { return m.asking != nil || m.confirming != "" }
+
+// ConfirmKeys are the keys that answer yes to a question (send this?
+// attach? take it over? cancel the turn?): the keymap's yes keys that are
+// one printable character. A key that also sends, ends or goes on with
+// typing (enter, space, tab, a ctrl or alt chord) never is, whatever the
+// keymap binds: the question comes up as enter is pressed, and a second
+// enter, or the next key typed, must not answer it yes. With no such key
+// bound, it is y.
+func ConfirmKeys(keys *keymap.Map) []string {
+	var out []string
+	for _, k := range keys.Keys(keymap.Yes) {
+		if r, n := utf8.DecodeRuneInString(k); n == len(k) && r != utf8.RuneError && unicode.IsPrint(r) && !unicode.IsSpace(r) {
+			out = append(out, k)
+		}
+	}
+	if len(out) == 0 {
+		return []string{"y"}
+	}
+	return out
+}
+
+// Confirms reports whether key answers a question yes (ConfirmKeys).
+func Confirms(keys *keymap.Map, key string) bool {
+	return slices.Contains(ConfirmKeys(keys), key)
+}
+
 func first(keys *keymap.Map, a keymap.Action) string {
 	if k := keys.Keys(a); len(k) > 0 {
 		return k[0]

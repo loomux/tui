@@ -8,6 +8,7 @@ package ui
 
 import (
 	"bytes"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -21,15 +22,16 @@ import (
 
 // attachable starts r on conversation conv with inline attaching, the
 // fake ssh body on PATH, and the terminal handed over to the test's own
-// streams at once.
-func (r *liveApp) attachable(conv, ssh string) {
+// streams at once. setup, if any, is the test's own, run before the
+// program starts.
+func (r *liveApp) attachable(conv, ssh string, setup ...func(*App)) {
 	r.t.Helper()
 	bin := r.t.TempDir()
 	if err := os.WriteFile(filepath.Join(bin, "ssh"), []byte("#!/bin/sh\nPATH=/usr/bin:/bin\n"+ssh+"\n"), 0o755); err != nil {
 		r.t.Fatal(err)
 	}
 	r.t.Setenv("PATH", bin)
-	r.start(Options{Open: conv, Attach: &Attach{API: r.api, Mode: AttachInline}}, func(a *App) {
+	r.start(Options{Open: conv, Attach: &Attach{API: r.api, Mode: AttachInline}}, append([]func(*App){func(a *App) {
 		a.exec = func(c tea.ExecCommand, fn tea.ExecCallback) tea.Cmd {
 			return func() tea.Msg {
 				var out bytes.Buffer
@@ -39,7 +41,7 @@ func (r *liveApp) attachable(conv, ssh string) {
 				return fn(c.Run())
 			}
 		}
-	})
+	}}, setup...)...)
 }
 
 // a on a failed-task card attaches to the task whose pane the server
@@ -88,5 +90,54 @@ func TestAttachFromAConversationAsksOverIt(t *testing.T) {
 	r.wait("● live", "on it")
 	if _, err := os.Stat(ran); err == nil {
 		t.Error("the command ran after a no")
+	}
+}
+
+// An attach asked for on a conversation, whose task lookup answers while
+// the conversation asks "send this message?", never puts its question
+// over that one: the answer typed is the send's (the review of #55).
+func TestWarnAttachWaitsForTheConversationsQuestion(t *testing.T) {
+	r := newLiveApp(t)
+	task := r.srv.SeedConversation("", "fix the build", "on it")
+	ran := filepath.Join(t.TempDir(), "ran")
+	release := make(chan struct{})
+	held := make(chan struct{}, 1)
+	gate := func(req *http.Request) {
+		// The attach's lookup asks for the newest message only.
+		if req.URL.Query().Get("limit") == "1" && strings.HasSuffix(req.URL.Path, "/conversations/"+task.ConversationID) {
+			select {
+			case held <- struct{}{}:
+				<-release
+			default:
+			}
+		}
+	}
+	r.gate.Store(&gate)
+	dropped := false
+	r.attachable(task.ConversationID, "touch "+ran, func(a *App) { a.warn = true })
+	r.app.mu.Lock()
+	r.app.probe = func(a *App) { dropped = dropped || a.laterNotice != "" }
+	r.app.mu.Unlock()
+	r.wait("● live", "fix the build")
+	r.press("a")
+	<-held
+	r.press("i")
+	r.press("hello")
+	r.press("\r")
+	r.wait("send this message. Continue?")
+	close(release)
+	// The lookup's answer is in once its takeover never comes: the
+	// attach is settled, with nothing taken.
+	r.until("the attach dropped", func() bool { return r.app.saw(func() bool { return dropped }) })
+	if s := r.app.shown(); !strings.Contains(s, "send this message. Continue?") || strings.Contains(s, "attach to the agent") {
+		t.Fatalf("the attach's question took the send's place:\n%s", s)
+	}
+	r.press("n")
+	r.wait("not attached: another question was up")
+	if _, err := os.Stat(ran); err == nil {
+		t.Error("attached")
+	}
+	if h := r.srv.ActiveHold(task.ID); h != nil {
+		t.Errorf("held: %+v", h)
 	}
 }

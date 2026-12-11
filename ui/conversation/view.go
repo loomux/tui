@@ -30,7 +30,19 @@ var (
 	needs   = warn.Bold(true)
 	bad     = lipgloss.NewStyle().Foreground(lipgloss.Red)
 	reverse = lipgloss.NewStyle().Reverse(true)
+	// WarnBadge is a warn profile's name in the header, as the list
+	// draws it.
+	WarnBadge = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.BrightWhite).Background(lipgloss.Red)
 )
+
+// ProfileBadge is how a header names a profile: on a warn profile, in a
+// warning colour, with a sign that doesn't rest on the colour alone.
+func ProfileBadge(profile string, warn bool) string {
+	if warn {
+		return WarnBadge.Render(" ⚠ " + profile + " ")
+	}
+	return profile
+}
 
 const (
 	// bodyIndent is how far a message's text stands in from its name.
@@ -165,7 +177,7 @@ func (m *Model) render() {
 // then the stream's state and the help key.
 func (m *Model) header() string {
 	left := " " + strong.Render("loomux")
-	parts := []string{m.profile, m.title}
+	parts := []string{ProfileBadge(m.profile, m.warn && m.profile != ""), m.title}
 	if m.tr != nil {
 		parts = append(parts, "transcript of "+cmp.Or(line(m.tr.task.AgentType), line(m.tr.task.Kind), "the task"))
 	}
@@ -208,8 +220,11 @@ func (m *Model) footer() string {
 	switch {
 	case m.signedOut:
 		return warn.Render(" The server refused the token. Sign in again: loomux login")
+	case m.asking != nil:
+		q := fmt.Sprintf(" on %s: %s. Continue? %s/N ", m.profile, m.asking.what, ConfirmKeys(m.keys)[0])
+		return WarnBadge.Render(ansi.Truncate(q, m.width, "…"))
 	case m.confirming != "":
-		return warn.Render(fmt.Sprintf(" cancel the turn in flight? %s/N", first(m.keys, keymap.Yes)))
+		return warn.Render(fmt.Sprintf(" cancel the turn in flight? %s/N", ConfirmKeys(m.keys)[0]))
 	case m.notice != "":
 		return " " + m.notice
 	case m.help:

@@ -42,6 +42,7 @@ func attachMain(args []string, stdout, stderr io.Writer) int {
 	task := fs.String("task", "", "")
 	force := fs.Bool("force", false, "")
 	watch := fs.Bool("watch", false, "")
+	yes := fs.Bool("yes", false, "")
 	keepOpen := fs.Bool("keep-open", false, "")
 	if err := fs.Parse(args); err != nil || (*force && *watch) {
 		// A watch takes the task from nobody: force is for driving it.
@@ -62,7 +63,7 @@ func attachMain(args []string, stdout, stderr io.Writer) int {
 
 	ctx, signalled, stop := attach.Signals(context.Background())
 	defer stop()
-	err := runAttach(ctx, *profile, *task, id, *force, *watch, stdout, stderr)
+	err := runAttach(ctx, attachArgs{profile: *profile, taskID: *task, id: id, force: *force, watch: *watch, yes: *yes}, stdout, stderr)
 	if sig := signalled(); sig != nil {
 		// The hold was released on the way out, unless that failed.
 		var rel *attach.ReleaseError
@@ -93,17 +94,37 @@ func attachMain(args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
-func runAttach(ctx context.Context, profile, taskID, id string, force, watch bool, stdout, stderr io.Writer) (err error) {
-	s, err := signIn(profile, stderr)
+// attachArgs are loomux attach's: the profile, the task (or the id of a
+// conversation or task), and its flags.
+type attachArgs struct {
+	profile, taskID, id string
+	force, watch, yes   bool
+}
+
+func runAttach(ctx context.Context, args attachArgs, stdout, stderr io.Writer) (err error) {
+	taskID, force, watch := args.taskID, args.force, args.watch
+	s, err := signIn(args.profile, stderr)
 	if err != nil {
 		return err
+	}
+	// A warn profile's question, before anything is asked of the server
+	// that could change something: --yes when it was asked already (the
+	// list asks before it opens a window for the attach).
+	if s.profile.Warn && !args.yes {
+		what, no := "attach to the agent", "not attached: nothing was taken"
+		if watch {
+			what, no = "watch the agent, read-only", "not watched: nothing was taken"
+		}
+		if !attach.Ask(ctx, stdin, stderr, fmt.Sprintf("On %s: %s. Continue?", s.profile.Name, what), false) {
+			return errors.New(no)
+		}
 	}
 	// Any request this attach makes with the stored token applies the 401
 	// rule: the API's own 401 deletes the token and says to sign in again.
 	defer func() { err = s.signedOut(err) }()
 	c := s.client
 	if taskID == "" {
-		if taskID, err = taskFor(ctx, c, id); err != nil {
+		if taskID, err = taskFor(ctx, c, args.id); err != nil {
 			return err
 		}
 	}
@@ -121,7 +142,7 @@ func runAttach(ctx context.Context, profile, taskID, id string, force, watch boo
 	}
 
 	for {
-		res, err := sess.Run(ctx, terminal(stdout, stderr))
+		res, err := sess.Run(ctx, terminal(stdout, stderr, s.profile))
 		if err != nil {
 			return err
 		}
@@ -167,13 +188,13 @@ func takeOver(ctx context.Context, h *client.Hold, stderr io.Writer) bool {
 
 // terminal is this terminal, for the attach command, with the questions
 // an attach asks on it.
-func terminal(stdout, stderr io.Writer) attach.Terminal {
+func terminal(stdout, stderr io.Writer, p config.Profile) attach.Terminal {
 	return attach.Terminal{In: stdin, Out: stdout, Err: stderr,
 		Offer: func(ctx context.Context, _ attach.Attempt, next attach.Command) bool {
 			return attach.Ask(ctx, stdin, stderr, fmt.Sprintf("Try %s (%s)?", next.Via, next), true)
 		},
 		Drive: func(ctx context.Context) bool {
-			return attach.Ask(ctx, stdin, stderr, "Drive it now? Your keys then reach the agent, and automation waits until you detach.", false)
+			return attach.Ask(ctx, stdin, stderr, attach.DriveQuestion(p.Name, p.Warn), false)
 		}}
 }
 
@@ -196,6 +217,7 @@ func detachedLine(s *attach.Session, res attach.Result) string {
 type signedIn struct {
 	client  *client.Client
 	cfg     *config.Config
+	profile config.Profile
 	store   auth.Store
 	account auth.Account
 	token   string
@@ -235,7 +257,7 @@ func signIn(profile string, stderr io.Writer) (*signedIn, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &signedIn{client: c, cfg: cfg, store: store, account: account, token: token}, nil
+	return &signedIn{client: c, cfg: cfg, profile: p, store: store, account: account, token: token}, nil
 }
 
 // signedOut applies the 401 rule to err: the API's own 401 drops the

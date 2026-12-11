@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -19,6 +20,7 @@ import (
 	"github.com/Loomux/tui/attach"
 	"github.com/Loomux/tui/client"
 	"github.com/Loomux/tui/config/keymap"
+	"github.com/Loomux/tui/ui/conversation"
 )
 
 // Attaching from the screens (the design's "Attach to a live agent and
@@ -174,6 +176,9 @@ type dialog struct {
 	lines []string
 	yes   func() tea.Cmd
 	no    func()
+	// does and doesnt are the footer's words for the yes and the no:
+	// "take it over" and "leave it" when empty.
+	does, doesnt string
 	// offset is the first of its wrapped lines on screen.
 	offset int
 }
@@ -349,12 +354,115 @@ func (a *App) gotTask(msg taskMsg) tea.Cmd {
 		return nil
 	}
 	st.task = msg.task.ID
-	if !st.watch {
-		// A watch window the list opened on the task goes first.
-		st.closeFirst = a.watchWindows[st.task]
-		delete(a.watchWindows, st.task)
+	// On a warn profile, now that there is something to attach to, the
+	// profile's question.
+	what, no := "attach to the agent", "not attached"
+	if st.watch {
+		what, no = "watch the agent, read-only", "not watched"
 	}
-	return a.attachNow(st)
+	if st.name != "" {
+		what += " of " + st.name
+	}
+	return a.ask(what, func() {
+		a.settle(st)
+		a.notice = no
+	}, func() tea.Cmd {
+		if st != a.starting || st.cancelled {
+			return nil
+		}
+		if !st.watch {
+			// A watch window the list opened on the task goes first.
+			st.closeFirst = a.watchWindows[st.task]
+			delete(a.watchWindows, st.task)
+		}
+		return a.attachNow(st)
+	})
+}
+
+// ask runs do at once on a profile without warn. On a warn profile it
+// asks first, in the list's place (the design's "Production profile":
+// "on prod: continue? [y/N]"). The yes key runs do; any other key runs
+// no.
+func (a *App) ask(what string, no func(), do func() tea.Cmd) tea.Cmd {
+	if !a.warn {
+		return do()
+	}
+	a.show(&dialog{
+		lines: []string{
+			fmt.Sprintf("On %s: %s. Continue?", a.profile, what),
+			"",
+			fmt.Sprintf("%s is a warn profile: sending, attaching, watching and taking back ask first.", a.profile),
+		},
+		yes:    do,
+		no:     no,
+		does:   "continue",
+		doesnt: "stop",
+	})
+	return nil
+}
+
+// show puts d up in the list's place, unless a question is already on
+// screen (the list's, or the open conversation's): its answer is meant
+// for that one, and must never go to d. d's own question is then
+// refused, as a no that says why; d's text waits until the screen has
+// no question.
+//
+// A question is put up as an answer arrives (a task found, a takeover
+// answered), so it can come while the person reads another one: an
+// attach's "continue?" over a take back's, a "take it over?" over a
+// conversation's "send this?".
+func (a *App) show(d *dialog) {
+	if !a.questionUp() {
+		if a.dialog == nil {
+			a.dialog = d
+			return
+		}
+		if d.yes == nil {
+			a.later = append(a.later, d)
+			return
+		}
+		a.later = append([]*dialog{a.dialog}, a.later...) // text waits behind a question
+		a.dialog = d
+		return
+	}
+	if d.yes == nil {
+		a.later = append(a.later, d)
+		return
+	}
+	// Refused, as a no. What it says waits too: shown now, it would
+	// take the footer that asks the question on screen.
+	before := a.notice
+	d.no()
+	said := a.notice
+	a.notice = before
+	a.laterNotice = joinNotice(a.laterNotice, cmp.Or(said, "not done")+": another question was up; answer it, then try again")
+}
+
+func joinNotice(a, b string) string {
+	if a == "" {
+		return b
+	}
+	return a + "; " + b
+}
+
+// questionUp reports whether the screen asks something: the next key is
+// its answer.
+func (a *App) questionUp() bool {
+	return (a.dialog != nil && a.dialog.yes != nil) || (a.conv != nil && a.conv.Asking())
+}
+
+// showLater puts up the text that waited behind a question, once none
+// is up.
+func (a *App) showLater() {
+	if a.questionUp() {
+		return
+	}
+	if a.laterNotice != "" {
+		a.notice, a.laterNotice = joinNotice(a.notice, a.laterNotice), ""
+	}
+	if a.dialog == nil && len(a.later) > 0 {
+		a.dialog, a.later = a.later[0], a.later[1:]
+	}
 }
 
 // verb is a start's verb: "attach", or "watch".
@@ -575,7 +683,7 @@ func (a *App) gotTaken(msg takenMsg) tea.Cmd {
 	// The terminal goes to the attach routine, which takes the session
 	// from a.held when it starts: until then the hold is Close's to give
 	// back.
-	e := &attachExec{held: &a.held, preface: st.preface}
+	e := &attachExec{held: &a.held, preface: st.preface, profile: a.profile, warn: a.warn}
 	return a.exec(e, func(err error) tea.Msg {
 		if err != nil && e.done.err == nil {
 			e.done.err = err // the terminal couldn't be released or restored
@@ -609,7 +717,7 @@ func (a *App) giveBack(lead string) tea.Cmd {
 // askHeld puts the question about a task another session holds: taking
 // it detaches that client, so it is the person's call.
 func (a *App) askHeld(st *starting, hold *client.Hold) {
-	a.dialog = &dialog{
+	a.show(&dialog{
 		lines: []string{
 			sentence(attach.HeldLine(hold)),
 			"",
@@ -624,7 +732,7 @@ func (a *App) askHeld(st *starting, hold *client.Hold) {
 			a.settle(st)
 			a.notice = "left with its holder"
 		},
-	}
+	})
 }
 
 // showAttachError says why an attach didn't start: the server's commands
@@ -646,7 +754,7 @@ func (a *App) showAttachError(err error) {
 		for _, e := range joined(err) {
 			lines = append(lines, sentence(clean(e.Error())), "")
 		}
-		a.dialog = &dialog{lines: lines}
+		a.show(&dialog{lines: lines})
 	case errors.As(err, &old):
 		lines := []string{
 			"This server can't attach yet (it has no takeover): upgrade it.",
@@ -657,7 +765,7 @@ func (a *App) showAttachError(err error) {
 		for _, c := range old.Plan.Commands {
 			lines = append(lines, "  "+c.String(), "")
 		}
-		a.dialog = &dialog{lines: lines}
+		a.show(&dialog{lines: lines})
 	case errors.As(err, &none) && len(none.Skipped) > 0:
 		lines := []string{"No attach command can be run from this machine. Nothing was taken.", ""}
 		if errors.As(err, &rel) {
@@ -667,7 +775,7 @@ func (a *App) showAttachError(err error) {
 		for _, s := range none.Skipped {
 			lines = append(lines, "  "+s.Line, "    "+s.Reason, "")
 		}
-		a.dialog = &dialog{lines: lines}
+		a.show(&dialog{lines: lines})
 	case errors.As(err, &rel):
 		// A hold taken and not given back (attach.Take joins the two): more
 		// than the footer holds.
@@ -679,7 +787,7 @@ func (a *App) showAttachError(err error) {
 			}
 			lines = append(lines, sentence(clean(text)), "")
 		}
-		a.dialog = &dialog{lines: lines}
+		a.show(&dialog{lines: lines})
 	default:
 		a.notice = "couldn't attach: " + clean(err.Error())
 	}
@@ -778,8 +886,9 @@ func (a *App) attachKey(msg tea.KeyPressMsg) (handled bool, cmd tea.Cmd) {
 			return true, nil
 		}
 		a.dialog = nil
-		// The yes key is the keymap's, as on a conversation's cards.
-		if act, _, ok := a.keys.Lookup(keymap.ConversationScreen, msg.String()); ok && act == keymap.Yes {
+		// The yes key is the keymap's, as on a conversation's cards, but
+		// never one that types or sends (conversation.ConfirmKeys).
+		if conversation.Confirms(a.keys, msg.String()) {
 			return true, d.yes()
 		}
 		d.no()
@@ -885,7 +994,8 @@ func (a *App) dialogFooter() string {
 	}
 	switch {
 	case a.dialog.yes != nil:
-		return faint.Render(fit(" "+bold.Render(key(keymap.Yes))+" take it over  "+bold.Render(key(keymap.No))+" leave it", a.width))
+		does, doesnt := cmp.Or(a.dialog.does, "take it over"), cmp.Or(a.dialog.doesnt, "leave it")
+		return faint.Render(fit(" "+bold.Render(conversation.ConfirmKeys(a.keys)[0])+" "+does+"  "+bold.Render(key(keymap.No))+" "+doesnt, a.width))
 	case a.dialogOverflow() > 0:
 		return faint.Render(fit(" "+bold.Render(key(keymap.Down))+"/"+bold.Render(key(keymap.Up))+" more  any other key closes this", a.width))
 	}
@@ -956,6 +1066,9 @@ func (a *App) Close() error {
 type attachExec struct {
 	held    *held
 	preface string
+	// profile and warn word the drive question after a watch.
+	profile string
+	warn    bool
 
 	in        io.Reader
 	out, errw io.Writer
@@ -990,7 +1103,7 @@ func (e *attachExec) Run() error {
 			return attach.Ask(ctx, e.in, e.errw, fmt.Sprintf("Try %s (%s)?", next.Via, next), true)
 		},
 		Drive: func(ctx context.Context) bool {
-			return attach.Ask(ctx, e.in, e.errw, "Drive it now? Your keys then reach the agent, and automation waits until you detach.", false)
+			return attach.Ask(ctx, e.in, e.errw, attach.DriveQuestion(e.profile, e.warn), false)
 		}}
 	for {
 		res, err := sess.Run(ctx, t)

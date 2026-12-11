@@ -32,8 +32,8 @@ const usage = `usage: loomux [--profile NAME]
        loomux login [--profile NAME] [--no-browser]
        loomux logout [--profile NAME]
        loomux version
-       loomux attach [--profile NAME] [--force | --watch] [--keep-open] <conversation|task>
-       loomux attach [--profile NAME] [--force | --watch] [--keep-open] --task ID
+       loomux attach [--profile NAME] [--force | --watch] [--yes] [--keep-open] <conversation|task>
+       loomux attach [--profile NAME] [--force | --watch] [--yes] [--keep-open] --task ID
        loomux agents [--profile NAME] [status] [--target NAME|ID] [--refresh]
        loomux agents [--profile NAME] sign-in --target NAME|ID --agent TYPE [--restart] [--wait DURATION]
 
@@ -61,6 +61,8 @@ const usage = `usage: loomux [--profile NAME]
                   without asking
   --watch         attach read-only: your keys don't reach the agent, and
                   when you detach you are asked whether to drive it
+  --yes           on a warn profile, don't ask before attaching (for a
+                  caller that asked already)
   --task ID       the id is a task's (otherwise a conversation's is
                   tried first)
   --keep-open     after a failure, wait for enter before exiting: for a
@@ -165,7 +167,7 @@ func list(profile, open string, stderr io.Writer) error {
 	if err != nil {
 		return err
 	}
-	return runUI(ui.Options{Profile: p.Name, API: c, Keys: cfg.Keymap, Attach: attachFromList(c, cfg, p), Server: p.Server, Open: open,
+	return runUI(ui.Options{Profile: p.Name, Warn: p.Warn, API: c, Keys: cfg.Keymap, Attach: attachFromList(c, cfg, p), Server: p.Server, Open: open,
 		Store: store, Account: account, Token: token})
 }
 
@@ -183,6 +185,11 @@ func attachFromList(c *client.Client, cfg *config.Config, p config.Profile) *ui.
 	// attach is then on this terminal.
 	if exe, err := os.Executable(); err == nil {
 		at.Window = []string{exe, "attach", "--profile", p.Name, "--keep-open"}
+		if p.Warn {
+			// The list asked the warn profile's question before it opens
+			// the window: the window doesn't ask it again.
+			at.Window = append(at.Window, "--yes")
+		}
 	}
 	at.WindowEnv = windowEnv(os.Getenv)
 	return at

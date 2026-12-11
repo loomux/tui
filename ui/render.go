@@ -9,6 +9,7 @@ import (
 	"github.com/charmbracelet/x/ansi"
 
 	"github.com/Loomux/tui/config/keymap"
+	"github.com/Loomux/tui/ui/conversation"
 )
 
 var (
@@ -111,7 +112,7 @@ func ago(now, t time.Time) string {
 // header is the first line: the profile on the left; on the right, how
 // the last poll went and the help key.
 func (a *App) header() string {
-	left := " " + bold.Render("loomux") + " · " + a.profile
+	left := " " + bold.Render("loomux") + " · " + conversation.ProfileBadge(a.profile, a.warn)
 	var status string
 	switch {
 	case a.signedOut:
