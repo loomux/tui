@@ -252,7 +252,7 @@ func (h *harness) fire(i int) {
 var namedKeys = map[string]rune{
 	"esc": tea.KeyEscape, "enter": tea.KeyEnter, "tab": tea.KeyTab,
 	"up": tea.KeyUp, "down": tea.KeyDown, "pgup": tea.KeyPgUp, "pgdown": tea.KeyPgDown,
-	"home": tea.KeyHome, "end": tea.KeyEnd,
+	"home": tea.KeyHome, "end": tea.KeyEnd, "space": tea.KeySpace,
 }
 
 // press is the key press Bubble Tea reports for a key written as the

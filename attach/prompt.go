@@ -103,6 +103,17 @@ func scanLine(read func([]byte) (int, error)) ([]byte, bool) {
 	}
 }
 
+// DriveQuestion is what a watch asks when the person detaches
+// (Terminal.Drive). On a warn profile it names the profile: it is that
+// profile's question before a drive too.
+func DriveQuestion(profile string, warn bool) string {
+	q := "rive it now? Your keys then reach the agent, and automation waits until you detach."
+	if warn {
+		return "On " + profile + ": d" + q
+	}
+	return "D" + q
+}
+
 // HeldLine names who holds a task.
 func HeldLine(h *client.Hold) string {
 	if h == nil {

@@ -34,11 +34,26 @@ type watched struct {
 	*App
 	mu    sync.Mutex
 	frame string
+	// probe, when set, looks at the App after each Update, on the
+	// program's goroutine, under mu: a test reads what it saw under mu.
+	probe func(*App)
 }
 
 func (w *watched) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	_, cmd := w.App.Update(msg)
+	w.mu.Lock()
+	if w.probe != nil {
+		w.probe(w.App)
+	}
+	w.mu.Unlock()
 	return w, cmd
+}
+
+// saw reports, under mu, what ok says of what the probe saw.
+func (w *watched) saw(ok func() bool) bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return ok()
 }
 
 func (w *watched) View() tea.View {
@@ -67,6 +82,9 @@ type liveApp struct {
 	done    chan error
 	streams atomic.Int32
 	refuse  atomic.Bool // answer the list's polls 401
+	// gate, when set, is called with each request before the server
+	// sees it: it may wait, to hold an answer back.
+	gate atomic.Pointer[func(*http.Request)]
 
 	// The token store the list holds the session's token in.
 	store   testStore
@@ -83,6 +101,9 @@ func newLiveApp(t *testing.T) *liveApp {
 			rw.WriteHeader(http.StatusUnauthorized)
 			_, _ = rw.Write([]byte(`{"error":"unauthorized","code":"unauthorized"}`))
 			return
+		}
+		if g := r.gate.Load(); g != nil {
+			(*g)(req)
 		}
 		if strings.HasSuffix(req.URL.Path, "/stream") {
 			r.streams.Add(1)

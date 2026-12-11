@@ -181,6 +181,19 @@ func (a *App) takeBack() tea.Cmd {
 		a.notice = "nothing to take back: it isn't driven from a terminal"
 		return nil
 	}
+	what := "take it back"
+	if who := holderName(it.HeldBy); who != "" {
+		what += " from " + who
+	}
+	return a.ask(what, func() { a.notice = "not taken back" }, func() tea.Cmd { return a.beginTakeBack(it) })
+}
+
+// beginTakeBack is takeBack once asked.
+func (a *App) beginTakeBack(it item) tea.Cmd {
+	if a.takingBack {
+		a.notice = "taking it back…"
+		return nil
+	}
 	a.takingBack = true
 	a.notice = "taking it back…"
 	api, id, who, parent := a.api, it.ConversationID, holderName(it.HeldBy), a.reqCtx

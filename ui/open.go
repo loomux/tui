@@ -78,7 +78,7 @@ func (a *App) showConversation(o conversation.Options) tea.Cmd {
 	// doesn't wait under the conversation.
 	a.filter.Blur()
 	a.screen = keymap.ListScreen
-	o.Client, o.Profile, o.Keys = a.api, a.profile, a.keys
+	o.Client, o.Profile, o.Warn, o.Keys = a.api, a.profile, a.warn, a.keys
 	o.Width, o.Height, o.Now = a.width, a.conversationHeight(), a.now
 	o.Work, o.Unshown = &a.work, &a.unshown
 	a.conv = conversation.New(o)

@@ -47,9 +47,14 @@ type API interface {
 
 // Options configure the screens.
 type Options struct {
-	Profile string      // the profile's name, shown in the header
-	API     API         // the server
-	Keys    *keymap.Map // the effective keymap (config.Config.Keymap)
+	Profile string // the profile's name, shown in the header
+	// Warn marks a production profile (the config's warn = true): the
+	// header names it in a warning colour, and sending, attaching,
+	// watching and taking back ask first (the design's "Production
+	// profile"). Reading asks nothing.
+	Warn bool
+	API  API         // the server
+	Keys *keymap.Map // the effective keymap (config.Config.Keymap)
 	// Now is the clock rows' ages are counted on: time.Now when nil.
 	Now func() time.Time
 	// Attach is how the attach key attaches; without it the key says
@@ -84,6 +89,7 @@ const (
 // the conversation opened over them.
 type App struct {
 	profile  string
+	warn     bool
 	api      API
 	keys     *keymap.Map
 	now      func() time.Time
@@ -126,6 +132,8 @@ type App struct {
 	closeWindow func(ctx context.Context, id string) error
 	starting    *starting // the attach on its way, if one is
 	dialog      *dialog   // its question or text, in the list's place
+	later       []*dialog // text to read that came while a question was up (App.show)
+	laterNotice string    // and what a question refused then says
 	held        held      // a hold taken and not yet attached with
 	window      opened    // a tmux window opened and not yet shown as such
 	// watchWindows are the watch windows the list opened, by task: a
@@ -166,6 +174,7 @@ func New(o Options) *App {
 	reqCtx, reqCancel := context.WithCancel(context.Background())
 	return &App{
 		profile:  o.Profile,
+		warn:     o.Warn,
 		api:      o.API,
 		keys:     keys,
 		now:      now,
@@ -280,6 +289,9 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// asked, as an attach may still be settling behind a
 		// conversation; each ignores what isn't its own.
 		cmd = tea.Batch(a.attachUpdate(msg), a.updateConversation(msg))
+	}
+	if _, ok := msg.(tea.KeyPressMsg); ok {
+		a.showLater()
 	}
 	a.home.scroll(a.bodyHeight())
 	return a, cmd
