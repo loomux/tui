@@ -45,15 +45,21 @@ type attachWorld struct {
 	account auth.Account
 	token   string
 
-	// refuse, when set, answers a request before the server sees it.
-	refuse atomic.Pointer[func(*http.Request) int]
+	// refuse, when set, answers a request before the server sees it,
+	// with envelope as its body when that is set.
+	refuse   atomic.Pointer[func(*http.Request) int]
+	envelope atomic.Pointer[string]
 	// polls counts the list's polls.
 	polls atomic.Int32
 
 	// The terminal, as the attach saw it: what was typed is typed, and
 	// out is everything written to it.
 	typed string
-	out   lockedBuffer
+	// typedFile, when set, is the terminal's input instead: a file the
+	// attach command shares rather than has copied to it, so an answer
+	// typed for a question after the command is still there.
+	typedFile *os.File
+	out       lockedBuffer
 	// windows are the tmux windows asked for; windowErr fails them.
 	// closed are the ones closed again, by id.
 	windows   []window
@@ -104,9 +110,13 @@ func newAttachWorld(t *testing.T, mode string, inTmux bool) *attachWorld {
 	front := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
 		if f := w.refuse.Load(); f != nil {
 			if status := (*f)(r); status != 0 {
+				body := `{"error":"not found","code":"not_found"}`
+				if e := w.envelope.Load(); e != nil {
+					body = *e
+				}
 				rw.Header().Set("Content-Type", "application/json")
 				rw.WriteHeader(status)
-				_, _ = rw.Write([]byte(`{"error":"not found","code":"not_found"}`))
+				_, _ = rw.Write([]byte(body))
 				return
 			}
 		}
@@ -138,7 +148,11 @@ func newAttachWorld(t *testing.T, mode string, inTmux bool) *attachWorld {
 	// The terminal is handed over at once, to the test's own streams.
 	h.app.exec = func(c tea.ExecCommand, fn tea.ExecCallback) tea.Cmd {
 		return func() tea.Msg {
-			c.SetStdin(strings.NewReader(w.typed))
+			if w.typedFile != nil {
+				c.SetStdin(w.typedFile)
+			} else {
+				c.SetStdin(strings.NewReader(w.typed))
+			}
 			c.SetStdout(&w.out)
 			c.SetStderr(&w.out)
 			return fn(c.Run())

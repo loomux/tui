@@ -33,10 +33,17 @@ import (
 //     ID`, which takes, renews and releases the hold on its own. The
 //     screens stay up in their window.
 //
+// The watch key does the same with a watch hold and the read-only
+// command (--watch for the window's `loomux attach`). When the person
+// detaches from a watch, the attach asks on the terminal whether to
+// drive the task now. The attach key on a task the list opened a watch
+// window for closes that window first: its read-only client goes before
+// a writable one comes.
+//
 // What can't be attached to is said on screen: who holds the task, with a
 // question before it is taken from them; the server's command as text for
 // a server that can't attach yet; the commands and why when this machine
-// can run none.
+// can run none; why a task can't be watched.
 
 // AttachAPI is what attaching asks the server. A *client.Client is one.
 type AttachAPI interface {
@@ -90,6 +97,10 @@ type starting struct {
 	ws    string // its conversation's workspace id
 	task  string // its task, once known
 	force bool   // take the task from the session that holds it
+	watch bool   // a watch: a watch hold and the read-only command
+	// closeFirst is the list's watch window on the task, which a drive
+	// closes before it attaches.
+	closeFirst string
 	// waitName: attachNow stopped for the names: gotNames goes on with it.
 	waitName bool
 	// preface is a line for the terminal before the attach's own: why it
@@ -138,6 +149,20 @@ func (o *opened) take() string {
 	id := o.id
 	o.id = ""
 	return id
+}
+
+// closeWatchWindow returns what closes the list's watch window that a
+// start's drive replaces, once: nothing if there is none. The window is
+// gone already if the person closed it, which is no error: tmux gives no
+// window's id twice.
+func (a *App) closeWatchWindow(st *starting) func(context.Context) {
+	id, closeWindow := st.closeFirst, a.closeWindow
+	st.closeFirst = ""
+	return func(ctx context.Context) {
+		if id != "" {
+			_ = closeWindow(ctx, id)
+		}
+	}
 }
 
 // dialog is text in the list's place: what an attach has to say that a
@@ -189,22 +214,27 @@ type (
 		// notRun: the terminal couldn't be handed over, so the attach
 		// didn't run (err says why), and its hold is still held.
 		notRun bool
+		// watch: the attach that ended was a watch; upgrade: the watch
+		// ended for a drive, which err says couldn't be had.
+		watch, upgrade bool
 	}
 )
 
-// startAttach is the attach key on the list.
-func (a *App) startAttach() tea.Cmd {
+// startAttach is the attach key on the list, and with watch its watch
+// key.
+func (a *App) startAttach(watch bool) tea.Cmd {
 	it, ok := a.home.current()
 	if !ok {
 		return nil
 	}
-	return a.startAttachTo(it.ConversationID, it.WorkspaceID, it.workspace)
+	return a.startAttachTo(it.ConversationID, it.WorkspaceID, it.workspace, watch)
 }
 
-// startAttachTo attaches to conversation conv's agent: the attach key on
-// the list, and a conversation's (conversation.AttachMsg). ws is the
-// conversation's workspace, if known, and name what the screens call it.
-func (a *App) startAttachTo(conv, ws, name string) tea.Cmd {
+// startAttachTo attaches to conversation conv's agent, or with watch
+// watches it: the attach and watch keys on the list, and a
+// conversation's (conversation.AttachMsg). ws is the conversation's
+// workspace, if known, and name what the screens call it.
+func (a *App) startAttachTo(conv, ws, name string, watch bool) tea.Cmd {
 	if name == "" && ws != "" {
 		name = workspaceName(ws, a.names)
 	}
@@ -218,9 +248,9 @@ func (a *App) startAttachTo(conv, ws, name string) tea.Cmd {
 		return nil // one at a time
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	st := &starting{ctx: ctx, cancel: cancel, conv: conv, name: name, ws: ws}
+	st := &starting{ctx: ctx, cancel: cancel, conv: conv, name: name, ws: ws, watch: watch}
 	a.starting = st
-	a.notice = "attaching…"
+	a.notice = st.doing() + "…"
 	api := a.attach.API
 	a.work.Start()
 	return func() tea.Msg {
@@ -235,6 +265,14 @@ func (a *App) startAttachTo(conv, ws, name string) tea.Cmd {
 		task, ok := attach.TaskOf(conv.Tasks)
 		return taskMsg{st: st, task: task, ok: ok}
 	}
+}
+
+// doing is what a start does, in words.
+func (st *starting) doing() string {
+	if st.watch {
+		return "watching"
+	}
+	return "attaching"
 }
 
 // settle ends a start: another may begin.
@@ -300,15 +338,31 @@ func (a *App) gotTask(msg taskMsg) tea.Cmd {
 		return nil
 	case msg.err != nil:
 		a.settle(st)
-		a.notice = "couldn't attach: " + clean(msg.err.Error())
+		a.notice = "couldn't " + verb(st) + ": " + clean(msg.err.Error())
 		return nil
 	case !msg.ok:
 		a.settle(st)
 		a.notice = "no agent to attach to: none of this conversation's agents is open"
+		if st.watch {
+			a.notice = "no agent to watch: none of this conversation's agents is open"
+		}
 		return nil
 	}
 	st.task = msg.task.ID
+	if !st.watch {
+		// A watch window the list opened on the task goes first.
+		st.closeFirst = a.watchWindows[st.task]
+		delete(a.watchWindows, st.task)
+	}
 	return a.attachNow(st)
+}
+
+// verb is a start's verb: "attach", or "watch".
+func verb(st *starting) string {
+	if st.watch {
+		return "watch"
+	}
+	return "attach"
 }
 
 // attachNow goes on with a start whose task is known: in a window of its
@@ -318,9 +372,9 @@ func (a *App) attachNow(st *starting) tea.Cmd {
 	switch {
 	case at.Mode == AttachInline || (at.Mode != AttachWindow && !at.InTmux):
 	case !at.InTmux:
-		st.preface = "not inside tmux, so there is no window to open: attaching here"
+		st.preface = "not inside tmux, so there is no window to open: " + st.doing() + " here"
 	case len(at.Window) == 0:
-		st.preface = "no command for a tmux window: attaching here"
+		st.preface = "no command for a tmux window: " + st.doing() + " here"
 	default:
 		// The names may have answered since a was pressed: the window
 		// takes the name the list has now, not the stale one it had.
@@ -342,13 +396,18 @@ func (a *App) attachNow(st *starting) tea.Cmd {
 // openWindow opens the attach's own tmux window.
 func (a *App) openWindow(st *starting) tea.Cmd {
 	name := st.name
-	argv := append(append([]string(nil), a.attach.Window...), "--task", st.task)
-	env, open := a.attach.WindowEnv, a.newWindow
+	argv := append([]string(nil), a.attach.Window...)
+	if st.watch {
+		argv = append(argv, "--watch")
+	}
+	argv = append(argv, "--task", st.task)
+	env, open, closeFirst := a.attach.WindowEnv, a.newWindow, a.closeWatchWindow(st)
 	a.work.Start()
 	return func() tea.Msg {
 		defer a.work.Done()
 		ctx, cancel := context.WithTimeout(st.ctx, requestTimeout)
 		defer cancel()
+		closeFirst(ctx)
 		id, err := open(ctx, name, env, argv)
 		if err == nil {
 			a.window.put(id)
@@ -382,13 +441,21 @@ func (a *App) gotWindow(msg windowMsg) tea.Cmd {
 			return nil
 		}
 	case msg.err != nil:
-		// Not the end of the attach: here, then.
-		st.preface = "couldn't open a tmux window (" + clean(msg.err.Error()) + "): attaching here"
+		// Not the end of the attach: here, then. The watch window, if
+		// there was one, is closed already.
+		st.preface = "couldn't open a tmux window (" + clean(msg.err.Error()) + "): " + st.doing() + " here"
 		return a.take(st)
 	}
 	// The window is the person's from here: it is shown as open.
-	a.window.take()
+	id := a.window.take()
 	a.settle(st)
+	if st.watch {
+		if id != "" {
+			a.watchWindows[st.task] = id
+		}
+		a.notice = "watching in a new tmux window, read-only; detach there to stop, or to drive it"
+		return Refresh
+	}
 	a.notice = "attaching in a new tmux window; it hands the agent back when you detach"
 	return Refresh
 }
@@ -449,13 +516,14 @@ func tmux(ctx context.Context, args ...string) (string, error) {
 // Close finds it if the screens end first. So does a hold Take took and
 // couldn't give back, in a.unshown.
 func (a *App) take(st *starting) tea.Cmd {
-	at, force := a.attach, st.force
+	at, force, watch, closeFirst := a.attach, st.force, st.watch, a.closeWatchWindow(st)
 	a.work.Start()
 	return func() tea.Msg {
 		defer a.work.Done()
 		ctx, cancel := context.WithTimeout(st.ctx, requestTimeout)
 		defer cancel()
-		sess, err := attach.Take(ctx, at.API, st.task, attach.Options{Config: at.Config, Force: force})
+		closeFirst(ctx)
+		sess, err := attach.Take(ctx, at.API, st.task, attach.Options{Config: at.Config, Force: force, Watch: watch})
 		if err == nil {
 			a.held.put(sess)
 		}
@@ -567,8 +635,18 @@ func (a *App) showAttachError(err error) {
 		old  *attach.UnsupportedError
 		none *attach.NoCommandError
 		rel  *attach.ReleaseError
+		ro   *attach.WatchUnsupportedError
 	)
 	switch {
+	case errors.As(err, &ro):
+		// Nothing ran. The server's text for watch_unsupported can be
+		// longer than the footer, and a hold of the wrong mode that
+		// couldn't be given back is said too.
+		var lines []string
+		for _, e := range joined(err) {
+			lines = append(lines, sentence(clean(e.Error())), "")
+		}
+		a.dialog = &dialog{lines: lines}
 	case errors.As(err, &old):
 		lines := []string{
 			"This server can't attach yet (it has no takeover): upgrade it.",
@@ -672,8 +750,14 @@ func (a *App) gotAttached(msg attachedMsg) tea.Cmd {
 		a.notice = "attach interrupted: " + clean(msg.err.Error())
 	case msg.sig != nil:
 		a.notice = "attach interrupted: the hold is released"
+	case msg.upgrade:
+		a.notice = "stopped watching, and couldn't drive it: " + clean(msg.err.Error())
 	case msg.err != nil:
 		a.notice = clean(msg.err.Error())
+	case msg.watch && msg.res.Status != "":
+		a.notice = "stopped watching: the watch hold is released, and the task is " + clean(msg.res.Status)
+	case msg.watch:
+		a.notice = "stopped watching: the watch hold is released"
 	case msg.res.Status != "":
 		a.notice = "detached: the hold is released and the task is " + clean(msg.res.Status)
 	default:
@@ -901,10 +985,32 @@ func (e *attachExec) Run() error {
 	if e.preface != "" {
 		fmt.Fprintln(e.errw, e.preface)
 	}
-	res, err := sess.Run(ctx, attach.Terminal{In: e.in, Out: e.out, Err: e.errw,
+	t := attach.Terminal{In: e.in, Out: e.out, Err: e.errw,
 		Offer: func(ctx context.Context, _ attach.Attempt, next attach.Command) bool {
 			return attach.Ask(ctx, e.in, e.errw, fmt.Sprintf("Try %s (%s)?", next.Via, next), true)
-		}})
-	e.done = attachedMsg{res: res, err: err, sig: signalled()}
-	return nil
+		},
+		Drive: func(ctx context.Context) bool {
+			return attach.Ask(ctx, e.in, e.errw, "Drive it now? Your keys then reach the agent, and automation waits until you detach.", false)
+		}}
+	for {
+		res, err := sess.Run(ctx, t)
+		e.done = attachedMsg{res: res, err: err, sig: signalled(), watch: sess.Watching()}
+		if err != nil || !res.Drive {
+			return nil
+		}
+		// Done watching, the person drives, here on the terminal: the
+		// drive hold is taken, then the watch given back.
+		drive, err := sess.UpgradeAsking(ctx, func(h *client.Hold) bool {
+			fmt.Fprintln(e.errw, attach.HeldLine(h))
+			return attach.Ask(ctx, e.in, e.errw, "Take it over? That client is detached.", false)
+		})
+		if err != nil {
+			e.done = attachedMsg{err: err, sig: signalled(), watch: true, upgrade: true}
+			return nil
+		}
+		if drive.KeptWatch != nil {
+			fmt.Fprintln(e.errw, "the watch you left: "+drive.KeptWatch.Error())
+		}
+		sess = drive
+	}
 }

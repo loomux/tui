@@ -32,8 +32,8 @@ const usage = `usage: loomux [--profile NAME]
        loomux login [--profile NAME] [--no-browser]
        loomux logout [--profile NAME]
        loomux version
-       loomux attach [--profile NAME] [--force] [--keep-open] <conversation|task>
-       loomux attach [--profile NAME] [--force] [--keep-open] --task ID
+       loomux attach [--profile NAME] [--force | --watch] [--keep-open] <conversation|task>
+       loomux attach [--profile NAME] [--force | --watch] [--keep-open] --task ID
        loomux agents [--profile NAME] [status] [--target NAME|ID] [--refresh]
        loomux agents [--profile NAME] sign-in --target NAME|ID --agent TYPE [--restart] [--wait DURATION]
 
@@ -46,7 +46,9 @@ const usage = `usage: loomux [--profile NAME]
   attach        attach this terminal to a conversation's agent, in its tmux
                 session, and hand the agent back when you detach. Meanwhile
                 the server knows who is in the pane, and types nothing
-                into it.
+                into it. With --watch, look at the agent read-only
+                instead: it keeps working, and other clients see you
+                watching
   agents        the agent CLIs on the server's machines and whether they
                 are signed in; agents sign-in opens an agent's own sign-in
                 on a machine, prints the login URL and how to attach, and
@@ -57,6 +59,8 @@ const usage = `usage: loomux [--profile NAME]
   --no-browser    login: print the link without opening a browser
   --force         take the task from another client that holds it,
                   without asking
+  --watch         attach read-only: your keys don't reach the agent, and
+                  when you detach you are asked whether to drive it
   --task ID       the id is a task's (otherwise a conversation's is
                   tried first)
   --keep-open     after a failure, wait for enter before exiting: for a

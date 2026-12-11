@@ -11,10 +11,21 @@
 // command, offers the next if that one fails fast, and releases the hold
 // when the command ends, however it ends.
 //
+// With Options.Watch it takes a watch hold instead (the design's
+// "Watching"): the task's status is left alone, automation keeps typing,
+// and the commands are the server's read-only ones (tmux attach -r).
+// When the person detaches from a watch, Run can ask whether to drive
+// the task now, and Upgrade then takes a drive hold before it gives the
+// watch back.
+//
 // What it never does:
 //
 //   - run a command without a hold. A server without the takeover route
 //     gets its command shown as text (UnsupportedError), not run.
+//   - run a command for a watch that the server hasn't confirmed as one:
+//     the hold it answers with must be a watch hold, or it is given back
+//     at once and nothing runs (WatchUnsupportedError). Nor does a watch
+//     run a command that isn't read-only.
 //   - run anything through a shell. A command is the server's argv,
 //     executed directly, or its line split into words (splitWords).
 //   - send keys to the session. The person's own keyboard, through the
@@ -23,6 +34,7 @@
 package attach
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -51,8 +63,12 @@ type Options struct {
 	// Config is the config file's [attach] table.
 	Config Config
 	// Force takes the task from another session's hold, whose client the
-	// server detaches first. Ask the person before setting it.
+	// server detaches first. Ask the person before setting it. It is for
+	// driving: a watch takes nothing from anyone.
 	Force bool
+	// Watch takes a watch hold: a read-only look at the pane, which
+	// changes nothing on the server but the task's watchers.
+	Watch bool
 }
 
 // The lease's defaults (the design's "Expiry, crashes and restarts"): a
@@ -71,14 +87,24 @@ const (
 // renewing the hold, and automation stays out of the task's pane.
 type Session struct {
 	TaskID string
-	// Hold is the drive hold as taken.
+	// Hold is the hold as taken: a drive hold, or with Options.Watch a
+	// watch hold.
 	Hold client.Hold
 	// Info is the takeover's attach-info, and Plan the commands chosen
 	// from it.
 	Info client.AttachInfo
 	Plan Plan
+	// KeptWatch, on a drive Upgrade or UpgradeAsking took from a watch,
+	// says the watch's hold couldn't be given back (a *ReleaseError,
+	// with when it expires by itself): say so, since the person drives
+	// now and nothing else will.
+	KeptWatch error
 
 	api API
+	// opts are Take's, and tune a test's timers: Upgrade takes the drive
+	// hold with them.
+	opts Options
+	tune func(*Session)
 
 	// every is the heartbeat's interval, retry the wait after one that
 	// failed while the lease lasts, and beatTimeout one heartbeat's limit.
@@ -118,9 +144,9 @@ type Session struct {
 // its hold was released. Take the task again to attach again.
 var ErrOver = errors.New("this attach is over and its hold released: take the task again")
 
-// Take takes a drive hold on the task and chooses how to attach to it.
-// The session it returns is already renewing the hold: call Run, or
-// Release.
+// Take takes a hold on the task, a drive hold or with o.Watch a watch
+// hold, and chooses how to attach to it. The session it returns is
+// already renewing the hold: call Run, or Release.
 //
 // Before taking anything it asks the server for the task's attach-info
 // and checks that this machine can run one of its commands, so a running
@@ -130,7 +156,9 @@ var ErrOver = errors.New("this attach is over and its hold released: take the ta
 // holder's hold, to ask about Force; client.CodeTaskInactive;
 // client.CodeDetachFailed; a 404 for an unknown task), a
 // *NoCommandError, and an *UnsupportedError from a server without the
-// takeover route. In every case nothing is held when it returns one,
+// takeover route. A watch's are a *WatchUnsupportedError for any answer
+// but a watch hold with read-only commands to run, and the API's own
+// (never task_held: a held task can be watched). In every case nothing is held when it returns one,
 // unless a hold it took and gave back couldn't be released: its error is
 // then also a *ReleaseError, and that hold ends when its lease runs out.
 func Take(ctx context.Context, api API, taskID string, o Options) (*Session, error) {
@@ -140,24 +168,43 @@ func Take(ctx context.Context, api API, taskID string, o Options) (*Session, err
 // take is Take; tune, a test's, adjusts the session's timers before its
 // heartbeat starts.
 func take(ctx context.Context, api API, taskID string, o Options, tune func(*Session)) (*Session, error) {
+	mode := client.ModeDrive
+	if o.Watch {
+		mode = client.ModeWatch
+		if o.Force {
+			return nil, errors.New("a watch takes the task from nobody: force is only for driving it")
+		}
+	}
 	ch := newChooser()
 	info, err := api.AttachInfo(ctx, taskID)
 	if err != nil {
 		return nil, err
 	}
-	plan := ch.plan(ctx, info, o.Config)
+	// Attach-info's commands are the writable ones, even for a watch: they
+	// only tell whether this machine has the programs to attach with.
+	plan := ch.plan(ctx, info, o.Config, false)
 	if len(plan.Commands) == 0 {
 		return nil, &NoCommandError{Info: *info, Skipped: plan.Skipped}
 	}
 
-	tk, err := api.Takeover(ctx, taskID, client.TakeoverRequest{Mode: client.ModeDrive, Force: o.Force})
-	if client.Is(err, client.CodeNotFound) {
+	tk, err := api.Takeover(ctx, taskID, client.TakeoverRequest{Mode: mode, Force: o.Force})
+	var apiErr *client.Error
+	switch {
+	case o.Watch && client.Is(err, client.CodeWatchUnsupported) && errors.As(err, &apiErr):
+		// The task's machine has no read-only command: the server's text
+		// names its plugin and what to do (upgrade it, or start it).
+		return nil, &WatchUnsupportedError{Server: apiErr.Message}
+	case o.Watch && (client.Is(err, client.CodeUnsupportedMode) || client.Is(err, client.CodeNotFound)):
+		// A server from before watch holds, or before holds at all. Its
+		// writable commands aren't offered as text, as a drive's are:
+		// they aren't a way to watch.
+		return nil, &WatchUnsupportedError{}
+	case client.Is(err, client.CodeNotFound):
 		// Attach-info knew the task, so what the server doesn't have is
 		// the route: it is from before holds (the design's "Versions and
 		// compatibility").
 		return nil, &UnsupportedError{Info: *info, Plan: plan}
-	}
-	if err != nil {
+	case err != nil:
 		return nil, err
 	}
 	if tk.Hold == nil || tk.Hold.ID == "" {
@@ -165,7 +212,7 @@ func take(ctx context.Context, api API, taskID string, o Options, tune func(*Ses
 	}
 
 	s := &Session{
-		TaskID: taskID, Hold: *tk.Hold, Info: tk.Attach, api: api, over: make(chan struct{}),
+		TaskID: taskID, Hold: *tk.Hold, Info: tk.Attach, api: api, opts: o, tune: tune, over: make(chan struct{}),
 		ttl:      time.Duration(tk.Hold.TTLSeconds) * time.Second,
 		retry:    retryEvery,
 		failFast: failFastWindow, killWait: 3 * time.Second,
@@ -180,17 +227,26 @@ func take(ctx context.Context, api API, taskID string, o Options, tune func(*Ses
 		tune(s)
 	}
 
-	// A drive was asked for. Whatever else the server granted isn't what
-	// the person is about to do in the pane: give it back.
-	if m := tk.Hold.Mode; m != "" && m != client.ModeDrive {
+	// The hold must be the one asked for: whatever else the server
+	// granted isn't what the person is about to do in the pane, so it is
+	// given back before anything runs. For a watch that is the guard the
+	// design asks of the client: a server that didn't know the mode would
+	// grant a drive hold and writable commands to someone asking to look.
+	// Only a watch hold says the server watches; a drive may meet a hold
+	// that names no mode.
+	if m := tk.Hold.Mode; m != mode && (o.Watch || m != "") {
+		if o.Watch {
+			return nil, errors.Join(&WatchUnsupportedError{Granted: cmp.Or(Clean(m), "modeless")}, s.Release(ctx))
+		}
 		answered := "the server answered a request to drive with a " + Clean(m) + " hold"
 		if err := s.Release(ctx); err != nil {
 			return nil, errors.Join(errors.New(answered+": nothing was attached"), err)
 		}
 		return nil, errors.New(answered + ": it was given back and nothing was attached")
 	}
-	// The commands to run are the ones the hold came with.
-	s.Plan = ch.plan(ctx, &s.Info, o.Config)
+	// The commands to run are the ones the hold came with: for a watch,
+	// only those that are read-only.
+	s.Plan = ch.plan(ctx, &s.Info, o.Config, o.Watch)
 	if len(s.Plan.Commands) == 0 {
 		return nil, errors.Join(&NoCommandError{Info: s.Info, Skipped: s.Plan.Skipped}, s.Release(ctx))
 	}
@@ -209,6 +265,11 @@ type Terminal struct {
 	// context ends (Ask does): the question is moot then. Without one,
 	// the next command is tried.
 	Offer func(ctx context.Context, failed Attempt, next Command) bool
+	// Drive asks the person, when they have detached from a watch,
+	// whether to drive the task now. It is asked with the watch hold
+	// still held and, like Offer, must return when its context ends.
+	// Without one, a watch just ends.
+	Drive func(ctx context.Context) bool
 }
 
 func (t Terminal) say(format string, args ...any) {
@@ -249,6 +310,9 @@ type Result struct {
 	Attached bool
 	// Status is the task's status after the release, "" if unknown.
 	Status string
+	// Drive says the person, done watching, asked to drive the task: the
+	// watch hold is still held, for Upgrade (or Release) to end.
+	Drive bool
 }
 
 // Run attaches: it runs the plan's first command on the terminal, and,
@@ -264,6 +328,11 @@ type Result struct {
 // expired, or the session signed out. The hold is released on every path
 // but those where the server already ended it.
 //
+// A watch the person detached from asks t.Drive whether to drive the
+// task now. On a yes Run returns at once with Result.Drive, the watch
+// hold still held: Upgrade takes the drive hold and gives it back, or
+// Release does.
+//
 // Its errors: a *FailedError (no command attached), an *EndedError (the
 // hold ended some other way than this release), a *ReleaseError (the
 // release didn't reach the server), the heartbeat's *client.Error (a 401:
@@ -275,6 +344,9 @@ func (s *Session) Run(ctx context.Context, t Terminal) (Result, error) {
 		return res, ErrOver
 	}
 	commands := s.Plan.Commands
+	// detached: the last command ended by itself, having attached. For a
+	// watch that is the person's detach.
+	detached := false
 	for i, c := range commands {
 		// Cancelled, or the hold gone, before the command got the
 		// terminal: it doesn't get it.
@@ -292,7 +364,7 @@ func (s *Session) Run(ctx context.Context, t Terminal) (Result, error) {
 			break
 		}
 		if !s.failedFast(a) {
-			res.Attached = true
+			res.Attached, detached = true, true
 			if a.Err != nil {
 				t.say("%s", a)
 			}
@@ -306,6 +378,13 @@ func (s *Session) Run(ctx context.Context, t Terminal) (Result, error) {
 		if i+1 == len(commands) || !s.offer(ctx, t, a, commands[i+1]) {
 			break
 		}
+	}
+
+	if detached && s.Watching() && t.Drive != nil && s.ask(ctx, t.Drive) {
+		// The read-only client is gone, and the watch hold stays until
+		// the drive hold is taken (Upgrade).
+		res.Drive = true
+		return res, nil
 	}
 
 	rel, relErr := s.release(ctx)
@@ -328,6 +407,81 @@ func (s *Session) Run(ctx context.Context, t Terminal) (Result, error) {
 		return res, &FailedError{Attempts: res.Attempts}
 	}
 	return res, nil
+}
+
+// Watching reports whether the session's hold is a watch hold.
+func (s *Session) Watching() bool { return s.Hold.Mode == client.ModeWatch }
+
+// Upgrade drives the task this session watches, once Run has answered
+// with Result.Drive: it takes a drive hold with the options the watch
+// was taken with (Force from o), then gives the watch hold back,
+// whatever the takeover answered. The watch's read-only client is
+// already gone: the person detached from it. The drive's session it
+// returns is Run as Take's is.
+//
+// Its errors are Take's for a drive (client.CodeTaskHeld among them, to
+// ask about o.Force and call Take), joined with the watch's release
+// failure when both failed. A release that fails after the drive hold
+// was taken isn't one: the watch hold ends when its lease runs out, and
+// that expiry detaches nobody.
+func (s *Session) Upgrade(ctx context.Context, o Options) (*Session, error) {
+	if !s.Watching() {
+		return nil, errors.New("only a watch is upgraded to a drive")
+	}
+	d, err, relErr := s.upgrade(ctx, o.Force)
+	return d, withKept(d, err, relErr)
+}
+
+// upgrade takes the drive, then gives the watch back: the drive's
+// error, and the release's.
+func (s *Session) upgrade(ctx context.Context, force bool) (d *Session, err, relErr error) {
+	opts := s.opts
+	opts.Watch, opts.Force = false, force
+	d, err = take(ctx, s.api, s.TaskID, opts, s.tune)
+	return d, err, s.Release(ctx)
+}
+
+// withKept is an upgrade's error, with relErr, the watch's release's:
+// joined to a drive that failed, or else on the drive as KeptWatch.
+func withKept(d *Session, err, relErr error) error {
+	switch {
+	case relErr == nil:
+	case err != nil:
+		err = errors.Join(err, relErr)
+	case d != nil:
+		d.KeptWatch = relErr
+	}
+	return err
+}
+
+// ErrLeftWithHolder is UpgradeAsking's error when the person chose not
+// to take the task from the session that drives it: no drive is held.
+// Joined to a *ReleaseError when the watch couldn't be given back.
+var ErrLeftWithHolder = errors.New("left with its holder: no drive was taken")
+
+// UpgradeAsking is Upgrade with the question a drive asks first: when
+// another session drives the task, takeOver is asked (with that
+// session's hold) whether to take it from them, which detaches their
+// client. A yes takes it with force; a no is ErrLeftWithHolder. The
+// watch is given back either way, and a release that failed is never
+// left out: joined to the error, or else the drive's KeptWatch.
+func (s *Session) UpgradeAsking(ctx context.Context, takeOver func(*client.Hold) bool) (*Session, error) {
+	d, err, relErr := s.upgrade(ctx, false)
+	var held *client.Error
+	if err == nil || !errors.As(err, &held) || held.Code != client.CodeTaskHeld {
+		return d, withKept(d, err, relErr)
+	}
+	if !takeOver(held.Hold) {
+		if relErr != nil {
+			// Not "nothing is held": the watch may be, until it expires.
+			return nil, errors.Join(ErrLeftWithHolder, relErr)
+		}
+		return nil, ErrLeftWithHolder
+	}
+	opts := s.opts
+	opts.Watch, opts.Force = false, true
+	d, err = take(ctx, s.api, s.TaskID, opts, s.tune)
+	return d, withKept(d, err, relErr)
 }
 
 // Release gives the hold back without attaching, and ends the heartbeat.
@@ -359,6 +513,9 @@ func (s *Session) attachingLine(c Command) string {
 		// Inside the person's own tmux its prefix goes to that tmux:
 		// pressed twice, it reaches the agent's.
 		detach = "detach with <prefix> <prefix> d from inside your own tmux (C-b C-b d by default)"
+	}
+	if s.Watching() {
+		return fmt.Sprintf("watching %s read-only via %s (keys don't reach the agent), %s", name, c.Via, detach)
 	}
 	return fmt.Sprintf("attaching to %s via %s, %s", name, c.Via, detach)
 }
@@ -438,11 +595,17 @@ func (s *Session) failedFast(a Attempt) bool {
 // offer asks whether to try next; ctx cancelled, the hold gone or the
 // session released meanwhile is a no.
 func (s *Session) offer(ctx context.Context, t Terminal, failed Attempt, next Command) bool {
+	if t.Offer == nil {
+		return ctx.Err() == nil && s.beat.goneErr() == nil && !s.isOver()
+	}
+	return s.ask(ctx, func(ctx context.Context) bool { return t.Offer(ctx, failed, next) })
+}
+
+// ask puts a question while the hold is held; ctx cancelled, the hold
+// gone or the session released meanwhile is a no.
+func (s *Session) ask(ctx context.Context, question func(context.Context) bool) bool {
 	if ctx.Err() != nil || s.beat.goneErr() != nil || s.isOver() {
 		return false
-	}
-	if t.Offer == nil {
-		return true
 	}
 	// The question's own context ends when the question is moot, and the
 	// question is waited for: nothing is left reading the terminal when
@@ -450,7 +613,7 @@ func (s *Session) offer(ctx context.Context, t Terminal, failed Attempt, next Co
 	asking, moot := context.WithCancel(ctx)
 	defer moot()
 	answer := make(chan bool, 1)
-	go func() { answer <- t.Offer(asking, failed, next) }()
+	go func() { answer <- question(asking) }()
 	select {
 	case yes := <-answer:
 		return yes && ctx.Err() == nil && s.beat.goneErr() == nil && !s.isOver()
@@ -542,12 +705,30 @@ type EndedError struct {
 	Reason string
 	// At is when, zero if the server didn't say.
 	At time.Time
+	// Mode is the hold's: client.ModeWatch for a watch, which the server
+	// ends without detaching anyone (this client ended it).
+	Mode string
 }
 
 func (e *EndedError) Error() string {
 	at := ""
 	if !e.At.IsZero() {
 		at = " at " + e.At.Local().Format("15:04")
+	}
+	if e.Mode == client.ModeWatch {
+		switch e.Reason {
+		case endedReleased:
+			// A session has one watch hold per task, which its terminals
+			// share: another one released it.
+			return "this session's watch was released from another terminal" + at + "; the watch was ended"
+		case endedExpired:
+			return "your watch hold expired" + at + "; the watch was ended"
+		case endedSessionRevoked:
+			return "this session was signed out" + at + "; the watch was ended. Sign in again with loomux login"
+		case endedTaskEnded:
+			return "the task ended" + at
+		}
+		return "your watch hold ended" + at + " (" + Clean(e.Reason) + "); the watch was ended"
 	}
 	switch e.Reason {
 	case endedReleased:
@@ -570,6 +751,7 @@ func (e *EndedError) Error() string {
 func endedError(hold *client.Hold, reason string) *EndedError {
 	e := &EndedError{Reason: reason}
 	if hold != nil {
+		e.Mode = hold.Mode
 		if e.Reason == "" {
 			e.Reason = hold.EndedReason
 		}
@@ -641,6 +823,32 @@ func (e *NoCommandError) Error() string {
 		why[i] = s.Via + ": " + s.Reason
 	}
 	return "no attach command can be run from this machine (" + strings.Join(why, "; ") + ")"
+}
+
+// WatchUnsupportedError says the task can't be watched, and nothing was
+// run: the server can't watch yet (it answered unsupported_mode, has no
+// takeover route, or granted a hold of another mode, given back at once),
+// or the task's machine has no read-only command (watch_unsupported).
+// Nothing is held, unless giving back a hold of the wrong mode failed:
+// it is then joined with a *ReleaseError, and that hold ends when its
+// lease runs out.
+type WatchUnsupportedError struct {
+	// Server is the server's text for watch_unsupported: it names the
+	// plugin and what to do, which may be to upgrade it or to start it.
+	Server string
+	// Granted is the mode of the hold the server answered a watch with,
+	// when it answered with one: "drive", or "modeless" for none named.
+	Granted string
+}
+
+func (e *WatchUnsupportedError) Error() string {
+	if e.Server != "" {
+		return "can't watch: " + Clean(e.Server)
+	}
+	if e.Granted != "" {
+		return "this server can't watch yet (it answered with a " + e.Granted + " hold, given back at once): upgrade it, or attach to drive"
+	}
+	return "this server can't watch yet: upgrade it, or attach to drive"
 }
 
 // UnsupportedError says the server has no takeover route: it is from

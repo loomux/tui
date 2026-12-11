@@ -593,6 +593,47 @@ func TestStatusLinesSayWhyATaskNeedsTheUser(t *testing.T) {
 	h.lacks("usage limit reached")
 }
 
+// A task's line names who watches it read-only, as the web shows it
+// next to the holder.
+func TestStatusLinesNameTheWatchers(t *testing.T) {
+	conv := fixture()
+	conv.Tasks[0].WatchHolds = []client.Hold{{Mode: client.ModeWatch, ClientKind: "tui", ClientLabel: "laptop"}}
+	h := opened(t, conv)
+	h.has("● awaiting input", "claude-code", "👁 watched from laptop")
+
+	for holds, want := range map[int]string{2: "👁 watched from laptop and desk", 3: "👁 watched from 3 clients"} {
+		conv := fixture()
+		for i, label := range []string{"laptop", "desk", ""}[:holds] {
+			conv.Tasks[0].WatchHolds = append(conv.Tasks[0].WatchHolds, client.Hold{ID: string(rune('a' + i)), Mode: client.ModeWatch,
+				ClientKind: "web", ClientLabel: label})
+		}
+		opened(t, conv).has(want)
+	}
+
+	opened(t, fixture()).lacks("👁")
+}
+
+// A watcher who comes or goes while the conversation is open shows at
+// once: the server's task_hold event fetches the conversation (the
+// review of #53: it was ignored as a later server's event).
+func TestWatchersChangeWhileOpen(t *testing.T) {
+	conv := fixture()
+	h := opened(t, conv)
+	h.lacks("👁")
+
+	conv.Tasks[0].WatchHolds = []client.Hold{{ID: "w1", Mode: client.ModeWatch, ClientKind: "tui", ClientLabel: "laptop"}}
+	h.event(client.StreamEvent{Type: client.EventTaskHold, Data: []byte(`{"task_id":"` + conv.Tasks[0].ID + `","hold":null,"watch_holds":[{"id":"w1"}]}`)})
+	h.has("👁 watched from laptop")
+
+	conv.Tasks[0].WatchHolds = append(conv.Tasks[0].WatchHolds, client.Hold{ID: "w2", Mode: client.ModeWatch, ClientKind: "web", ClientLabel: "desk"})
+	h.event(client.StreamEvent{Type: client.EventTaskHold})
+	h.has("👁 watched from laptop and desk")
+
+	conv.Tasks[0].WatchHolds = nil
+	h.event(client.StreamEvent{Type: client.EventTaskHold})
+	h.lacks("👁")
+}
+
 // The status lines never take more than three rows of the window.
 func TestMoreOpenTasksThanLinesAreCounted(t *testing.T) {
 	conv := fixture()
@@ -981,11 +1022,30 @@ func TestTheFooterNamesTheKeys(t *testing.T) {
 	h.has("esc back", "p transcript", "k/j scroll", "q quit", "?=help")
 }
 
+// w asks the root to watch the conversation's agent, as a asks it to
+// attach.
+func TestWatchKeyAsksTheRootToWatch(t *testing.T) {
+	h := opened(t, fixture())
+	h.key("w")
+	if len(h.out) != 1 {
+		t.Fatalf("w told the root %v, want one AttachMsg", h.out)
+	}
+	msg, ok := h.out[0].(AttachMsg)
+	if !ok || !msg.Watch || msg.ConversationID == "" {
+		t.Errorf("w told the root %#v, want a watch of the conversation", h.out[0])
+	}
+	h.out = nil
+	h.key("a")
+	if msg, ok := h.out[0].(AttachMsg); !ok || msg.Watch {
+		t.Errorf("a told the root %#v, want an attach", h.out[0])
+	}
+}
+
 // The keymap already has the keys of the tickets after this one. Until
 // they are built, pressing one says so rather than doing nothing.
 func TestAnActionOfALaterTicketSaysItIsNotHereYet(t *testing.T) {
 	for key, what := range map[string]string{
-		"w": "watching", "o": "opening it in the browser",
+		"o": "opening it in the browser",
 	} {
 		h := opened(t, fixture())
 		h.key(key)

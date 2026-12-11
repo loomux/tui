@@ -755,20 +755,13 @@ func TestQuit(t *testing.T) {
 	}
 }
 
-// The actions later tickets add say they aren't here yet, rather than
-// doing nothing.
-func TestActionsNotYetHere(t *testing.T) {
-	for k, want := range map[string]string{
-		"w": "watching",
-	} {
+// Every list action is built: none says it isn't here yet.
+func TestNoActionIsNotYetHere(t *testing.T) {
+	for _, k := range []string{"a", "w", "o", "T", "n"} {
 		h := loaded(t, 80, 24)
 		h.key(k)
-		if f := h.frame(); !strings.Contains(f, want) || !strings.Contains(f, "isn't in this version yet") {
-			t.Errorf("%s:\n%s", k, f)
-		}
-		h.key("j")
 		if f := h.frame(); strings.Contains(f, "isn't in this version yet") {
-			t.Errorf("the notice outlived the next key:\n%s", f)
+			t.Errorf("%s:\n%s", k, f)
 		}
 	}
 }

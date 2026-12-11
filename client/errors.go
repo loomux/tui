@@ -44,6 +44,11 @@ const (
 	// the mode asked for (watch, before the server has watch holds). No
 	// hold was taken.
 	CodeUnsupportedMode = "unsupported_mode"
+	// CodeWatchUnsupported: takeover 409 for a watch, the task's machine
+	// has no read-only attach command (its plugin has none, or isn't
+	// running to give one). No hold was taken; Error.Message names the
+	// plugin and what to do, to show as it is.
+	CodeWatchUnsupported = "watch_unsupported"
 	// CodeHoldEnded: heartbeat 410, the hold has ended; Error.EndedReason
 	// says why and Error.Hold is the hold as it ended.
 	CodeHoldEnded = "hold_ended"

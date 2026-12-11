@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/Loomux/tui/client"
@@ -83,7 +84,11 @@ func newChooser() chooser {
 // A local target has no attach_commands: its attach_command is tmux on
 // the server's own machine, taken only when that tmux server is reachable
 // from here and has the session.
-func (ch chooser) plan(ctx context.Context, info *client.AttachInfo, cfg Config) Plan {
+//
+// With readOnly (a watch's), a command is taken only if it is read-only
+// (readOnlyCommand): the server sends a watch nothing else, and a command
+// that could type is never run for one, whatever sent it.
+func (ch chooser) plan(ctx context.Context, info *client.AttachInfo, cfg Config, readOnly bool) Plan {
 	var p Plan
 	skip := func(c client.AttachCommand, argv []string, reason string) {
 		line := Clean(c.Command)
@@ -98,6 +103,9 @@ func (ch chooser) plan(ctx context.Context, info *client.AttachInfo, cfg Config)
 			continue
 		}
 		cmd, reason := ch.command(c.Via, c.Argv, c.Command)
+		if reason == "" && readOnly && !readOnlyCommand(cmd.Argv, info.TmuxSocket, info.TmuxSession) {
+			reason = notReadOnly
+		}
 		if reason != "" {
 			skip(c, c.Argv, reason)
 			continue
@@ -120,6 +128,8 @@ func (ch chooser) plan(ctx context.Context, info *client.AttachInfo, cfg Config)
 		cmd, reason := ch.command(ViaLocal, nil, info.AttachCommand)
 		switch {
 		case reason != "":
+		case readOnly && !readOnlyCommand(cmd.Argv, info.TmuxSocket, info.TmuxSession):
+			reason = notReadOnly
 		case cmd.Argv[0] != "tmux":
 			reason = "a local target's command is tmux's, and this one isn't"
 		case info.TmuxSession == "":
@@ -135,6 +145,198 @@ func (ch chooser) plan(ctx context.Context, info *client.AttachInfo, cfg Config)
 	}
 	return p
 }
+
+// notReadOnly is why a watch skips a command.
+const notReadOnly = "it does more than attach read-only (tmux attach -r on the task's session), and a watch never runs a command that can type"
+
+// readOnlyCommand reports whether argv, the whole of it, only attaches
+// read-only to session on socket (attach-info's tmux_session and
+// tmux_socket). Every word is checked, not just the presence of -r: a
+// command that attaches read-only and does anything else as well (a
+// second command after a ;, an ssh option that runs one locally, a shell
+// wrapped around tmux) is refused. The forms taken are the ones the
+// server and its plugins send for a watch, nothing looser:
+//
+//	tmux -L <socket> attach -r -t <session>                (a local target)
+//	ssh [-p <port>] <dest> -t '<that tmux line>'           (the server's ssh form)
+//	ssh [-p <port>] <dest> [-t] <a form below, as words>   (a plugin's, over ssh)
+//	kubectl [-n <ns>] exec [-it] <pod> -- <that tmux argv>   (the Kubernetes plugin's)
+//	docker exec [-it] <container> <that tmux argv>           (the Docker plugin's)
+//
+// attach-session is taken for attach. Whatever else it is, it is
+// refused: the safe side.
+func readOnlyCommand(argv []string, socket, session string) bool {
+	if !plainName(socket) || !plainName(session) {
+		return false
+	}
+	if len(argv) > 0 && argv[0] == "ssh" {
+		remote, ok := sshRemote(argv[1:])
+		if !ok {
+			return false
+		}
+		// The remote shell runs the line it is given: only plain words,
+		// with nothing it would read as syntax, are the argv they look
+		// like. They are split at spaces only. Any other blank (a
+		// newline, which ends a command, a tab, a carriage return) is
+		// refused before the split, never read as a space: "attach\n-r"
+		// is two commands to the shell, a writable attach first.
+		var words []string
+		for _, w := range remote {
+			if strings.ContainsFunc(w, func(r rune) bool { return r != ' ' && (unicode.IsSpace(r) || unicode.IsControl(r)) }) {
+				return false
+			}
+			for _, f := range strings.Split(w, " ") {
+				if f == "" {
+					continue
+				}
+				if !plainWord(f) {
+					return false
+				}
+				words = append(words, f)
+			}
+		}
+		return readOnlyExec(words, socket, session)
+	}
+	return readOnlyExec(argv, socket, session)
+}
+
+// readOnlyExec is readOnlyCommand of an argv executed as it is: the tmux
+// argv alone, or wrapped in kubectl's or docker's exec, which runs
+// exactly it. Another program before it could do anything first (sh -c
+// … would), so it is refused.
+func readOnlyExec(argv []string, socket, session string) bool {
+	const n = 7
+	if len(argv) < n {
+		return false
+	}
+	tail, wrap := argv[len(argv)-n:], argv[:len(argv)-n]
+	if tail[0] != "tmux" || tail[1] != "-L" || tail[2] != socket ||
+		(tail[3] != "attach" && tail[3] != "attach-session") || tail[4] != "-r" ||
+		tail[5] != "-t" || tail[6] != session {
+		return false
+	}
+	for _, w := range wrap {
+		if w == "" || strings.ContainsFunc(w, unicode.IsControl) {
+			return false
+		}
+	}
+	switch {
+	case len(wrap) == 0:
+		return true
+	case wrap[0] == "docker":
+		// docker exec [-i] [-t] <container>: the rest is the container's
+		// command, run with no shell.
+		if len(wrap) < 3 || wrap[1] != "exec" {
+			return false
+		}
+		for _, f := range wrap[2 : len(wrap)-1] {
+			if !slices.Contains(execFlags, f) {
+				return false
+			}
+		}
+		return !strings.HasPrefix(wrap[len(wrap)-1], "-")
+	case wrap[0] == "kubectl":
+		return kubectlExec(wrap[1:])
+	}
+	return false
+}
+
+// execFlags are an exec's flags that take no value and change nothing
+// of what runs.
+var execFlags = []string{"-i", "-t", "-it", "-ti", "--stdin", "--interactive", "--tty"}
+
+// kubectlExec reports whether args (kubectl's, before the tmux argv) are
+// kubectl [-n <ns>|--context <c>|--kubeconfig <file>]… exec
+// [execFlags|-c <container>]… <pod> --: exec, so the pod runs the tmux
+// argv after the --, with no shell.
+func kubectlExec(args []string) bool {
+	valued := func(flags ...string) func(i int) int {
+		return func(i int) int {
+			for _, f := range flags {
+				switch {
+				case args[i] == f && i+1 < len(args) && !strings.HasPrefix(args[i+1], "-"):
+					return 2
+				case strings.HasPrefix(f, "--") && strings.HasPrefix(args[i], f+"=") && len(args[i]) > len(f)+1:
+					return 1
+				}
+			}
+			return 0
+		}
+	}
+	global := valued("-n", "--namespace", "--context", "--kubeconfig")
+	container := valued("-c", "--container")
+	i := 0
+	for i < len(args) && args[i] != "exec" {
+		k := global(i)
+		if k == 0 {
+			return false
+		}
+		i += k
+	}
+	if i == len(args) {
+		return false
+	}
+	i++ // exec
+	for i < len(args) && strings.HasPrefix(args[i], "-") {
+		k := container(i)
+		if k == 0 && slices.Contains(execFlags, args[i]) {
+			k = 1
+		}
+		if k == 0 {
+			return false
+		}
+		i += k
+	}
+	// <pod> --, and nothing after: the tmux argv follows.
+	return i+2 == len(args) && args[i+1] == "--"
+}
+
+// sshRemote parses ssh's arguments as the server's ssh form has them:
+// [-p <port>] [-t] <dest> [-t] <remote command…>. Any other option is
+// refused (-o can run a command on this machine), and so is a
+// destination that could be read as an option.
+func sshRemote(args []string) (remote []string, ok bool) {
+	i := 0
+	for i < len(args) && strings.HasPrefix(args[i], "-") {
+		switch {
+		case args[i] == "-t" || args[i] == "-tt":
+			i++
+		case args[i] == "-p" && i+1 < len(args) && isPort(args[i+1]):
+			i += 2
+		default:
+			return nil, false
+		}
+	}
+	if i >= len(args) || !plainWord(args[i]) || strings.HasPrefix(args[i], "-") {
+		return nil, false
+	}
+	i++
+	if i < len(args) && (args[i] == "-t" || args[i] == "-tt") {
+		i++
+	}
+	if i >= len(args) {
+		return nil, false
+	}
+	return args[i:], true
+}
+
+func isPort(s string) bool {
+	return s != "" && len(s) <= 5 && strings.Trim(s, "0123456789") == ""
+}
+
+// plainName is a tmux socket's or session's name as the server makes
+// them: letters, digits and ._- only, not starting with -.
+func plainName(s string) bool {
+	return s != "" && !strings.HasPrefix(s, "-") && strings.Trim(s, plainChars) == ""
+}
+
+// plainWord is a word a POSIX shell reads as itself: no quoting,
+// expansion, redirection or separator; an ssh destination's @ and : too.
+func plainWord(s string) bool {
+	return s != "" && strings.Trim(s, plainChars+"@:/,=+%") == ""
+}
+
+const plainChars = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-"
 
 // command makes the Command of one way in, or says why it can't be run.
 func (ch chooser) command(via string, argv []string, line string) (Command, string) {

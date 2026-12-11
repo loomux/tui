@@ -546,6 +546,11 @@ func (m *Model) onEvent(ev client.StreamEvent) tea.Cmd {
 		}
 	case client.EventDispatchUpdate:
 		fetch = ev.Dispatch != nil && m.st.dispatchUpdate(*ev.Dispatch)
+	case client.EventTaskHold:
+		// A terminal began or stopped driving or watching a task: the
+		// fetch brings its hold and watch holds, which its status line
+		// names.
+		fetch = true
 	default:
 		return nil // an event of a later server
 	}
@@ -571,7 +576,6 @@ func (m *Model) signOut(err error) tea.Cmd {
 // later names the actions of this screen that later tickets build, as
 // the notice for one says it.
 var later = map[keymap.Action]string{
-	keymap.Watch:   "watching",
 	keymap.Browser: "opening it in the browser",
 }
 
@@ -620,7 +624,9 @@ func (m *Model) onKey(msg tea.KeyPressMsg) tea.Cmd {
 		m.render()
 		return cmd
 	case keymap.Attach:
-		return m.attach()
+		return m.attach(false)
+	case keymap.Watch:
+		return m.attach(true)
 	default:
 		if what, ok := later[action]; ok {
 			m.notice = what + " isn't in this version yet"
