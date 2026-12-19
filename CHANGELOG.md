@@ -12,7 +12,7 @@ curated milestones.
 ## [Unreleased]
 
 What's coming waits in [`changes/`](changes/), one file per pull
-request, until the next milestone folds it in here. The first is 0.1.0.
+request, until the next milestone folds it in here.
 
 ## [0.1.0] - 2026-12-19
 
@@ -25,8 +25,7 @@ request, until the next milestone folds it in here. The first is 0.1.0.
   A refused token (401) closes the conversation and stops the polling,
   and the list says to sign in again (LOOM-261).
 - `loomux version` prints the client's version and the `github.com/Loomux/server`
-  release it is pinned to (LOOM-276). It is the only subcommand so far; any
-  other invocation prints usage and exits 2.
+  release it is pinned to (LOOM-276).
 - Releases (LOOM-278): every merge to `main` publishes the next patch
   pre-release, and a milestone (0.1.0, each MINOR) is a `vX.Y.0` tag a
   person pushes. Each release builds `loomux` for Linux and macOS (amd64
@@ -43,8 +42,7 @@ request, until the next milestone folds it in here. The first is 0.1.0.
   `token_store = "file"`, a `0600` file per profile under
   `$XDG_STATE_HOME/loomux/`. A file with wider permissions is refused.
   Without a keyring, `loomux` says how to opt in to the file store and
-  never falls back on its own. No command uses them yet: `loomux login`
-  comes next.
+  never falls back on its own.
 - A keymap (LOOM-280): every key is an action name with a vim-style
   default (`j`/`k`, `g`/`G`, `/` filter, `enter` open, `esc` back, `n`
   new, `a` attach, `w` watch, `y`/`n` answer, `x` cancel, `o` browser,
@@ -52,8 +50,7 @@ request, until the next milestone folds it in here. The first is 0.1.0.
   `alt+enter` adds a newline). `[keys]` in the config overrides any of
   them. An unknown action, an invalid key or two actions with the same
   key on one screen is an error at start, not silently ignored. `?`
-  help is built from the effective map. No screen uses it yet: the home
-  list comes next.
+  help is built from the effective map.
 - `loomux login` signs a profile in from a browser, with no password in
   the terminal (LOOM-281). The terminal makes its own token and shows a
   link and a code. The link carries only the token's hash, and the
@@ -67,8 +64,7 @@ request, until the next milestone folds it in here. The first is 0.1.0.
   token. If the server can't be reached, the token is deleted all the
   same, and it says the session may still exist and exits 1.
 - A stored token the server answers 401 to is deleted from the token
-  store. `loomux login` then starts over; the screens will show "signed
-  out" for it.
+  store, and `loomux login` starts over.
 - The typed API client, `client/` (LOOM-282): the calls the TUI makes
   (conversations, send, dispatches, cancel, attach-info, takeover,
   heartbeat, release, transcripts, sessions, logout), the server's
@@ -78,7 +74,7 @@ request, until the next milestone folds it in here. The first is 0.1.0.
   sent with an `Idempotency-Key` and retried with the same key, so it's
   never sent twice. The conversation stream reconnects with backoff
   (1 s doubling to 15 s) and drops a connection that misses three
-  heartbeats. No command uses it yet.
+  heartbeats.
 - `loomux` with no command shows the list of conversations on the
   profile's server, attention-first like the web: needs you, running,
   then done, newest first. `tab` shows one group at a time, `/` filters
@@ -95,8 +91,7 @@ request, until the next milestone folds it in here. The first is 0.1.0.
   transcript: what was sent to the agent, its answer and its pane at
   the end of each turn. Text from the server is drawn with its escape
   sequences removed. The keys are the keymap's, and `?` shows the ones
-  in effect. No command opens the screen yet: the home list comes
-  next.
+  in effect.
 - The conversation screen's composer (LOOM-285): `i` writes a message,
   `enter` sends it and `alt+enter` adds a line. `n` on the list opens a
   new conversation on the composer; with the list's filter kept on a
@@ -156,8 +151,7 @@ request, until the next milestone folds it in here. The first is 0.1.0.
   `ctrl+c` when the hold couldn't be released, for a window that closes
   with the command (LOOM-288).
 - `loomux open ID` starts the list on that conversation, as the web's
-  "open in terminal" command will show it. Until the conversation view
-  lands it puts the cursor on the conversation's row (LOOM-289).
+  "open in terminal" command will show it (LOOM-289).
 - `o` on the list opens the conversation in the browser, at
   `<server>/conversations/<id>`. Over ssh, or with no display, it shows
   the link to copy instead (LOOM-289).
@@ -213,15 +207,9 @@ request, until the next milestone folds it in here. The first is 0.1.0.
 
 ### Changed
 
-- The client is built and tested against server v0.4.3, which makes the
-  list rows' `held_by` and `pending_confirmation_id` and the tasks'
-  `hold` (S6) part of `client/testdata/uses.txt`, so the contract tests
-  cover them (LOOM-261).
-- The client is built and tested against server v0.3.155, the first
-  release with `api/apitest`, and on Go 1.27.4, which that release
-  requires.
-- The client is built and tested against server v0.4.7, for the sign-in's
-  `login_url` and `capture_command`.
+- The client is built and tested against server v0.4.7, on Go 1.27.5:
+  `loomux version` prints the pin, and the README's server versions table
+  gives the oldest server each release needs.
 
 ### Fixed
 
