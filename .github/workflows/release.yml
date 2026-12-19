@@ -114,6 +114,12 @@ jobs:
 
       - run: go vet ./...
 
+      # The attach tests run the client in a tmux pane and attach to a
+      # second tmux server (internal/tmuxtest), which fails them without
+      # tmux when CI is set, as GitHub sets it.
+      - name: Install tmux
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq tmux
+
       # The commit passed ci.yml as a pull request (and runs it again on
       # main); this is the same run on the toolchain that builds the
       # release.

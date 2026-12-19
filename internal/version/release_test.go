@@ -528,6 +528,14 @@ func TestTopLevel(t *testing.T) {
 	}
 }
 
+func TestWorkflowJobs(t *testing.T) {
+	const wf = "name: x\njobs:\n  # a note\n  a:\n    steps:\n      - run: go test ./...\n  b-c:\n    steps:\n      - run: true\nafter: 1\n"
+	got := workflowJobs(wf)
+	if len(got) != 2 || !strings.Contains(got["a"], "go test") || strings.Contains(got["b-c"], "go test") || strings.Contains(got["b-c"], "after") {
+		t.Errorf("workflowJobs = %q", got)
+	}
+}
+
 // Only a merge to main (the next patch) and a pushed v* tag (a
 // milestone) publish: release.yml runs on nothing else, not on a pull
 // request or another branch, and no other workflow (pull requests,
@@ -566,6 +574,55 @@ func TestOnlyMainAndTagsPublish(t *testing.T) {
 			}
 		}
 	}
+}
+
+// Every workflow job that runs go test installs tmux first. GitHub sets
+// CI, so internal/tmuxtest fails the attach tests without tmux rather
+// than skip them, and ubuntu-latest doesn't have it. release.yml's build
+// job runs the tests too: without tmux a milestone's tag would fail
+// there, and a v* tag can't be moved to a fixed commit.
+func TestWorkflowsThatTestInstallTmux(t *testing.T) {
+	dir := filepath.Join("..", "..", ".github", "workflows")
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range entries {
+		b, err := os.ReadFile(filepath.Join(dir, e.Name()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for job, steps := range workflowJobs(string(b)) {
+			test := strings.Index(steps, "go test")
+			if test < 0 {
+				continue
+			}
+			if install := strings.Index(steps, "apt-get install -y -qq tmux"); install < 0 || install > test {
+				t.Errorf("%s: job %s runs go test without installing tmux first", e.Name(), job)
+			}
+		}
+	}
+}
+
+// workflowJobs splits a workflow's jobs: block into each job's lines,
+// by job name (the keys two spaces in).
+func workflowJobs(wf string) map[string]string {
+	jobs := map[string]string{}
+	in, job := false, ""
+	for _, line := range strings.Split(wf, "\n") {
+		switch {
+		case line == "jobs:":
+			in = true
+		case !in:
+		case line != "" && line[0] != ' ' && line[0] != '#':
+			in = false
+		case strings.HasPrefix(line, "  ") && len(line) > 2 && line[2] != ' ' && line[2] != '#' && strings.HasSuffix(line, ":"):
+			job = strings.TrimSuffix(strings.TrimSpace(line), ":")
+		case job != "":
+			jobs[job] += line + "\n"
+		}
+	}
+	return jobs
 }
 
 // Milestones, dry run: this repository's CHANGELOG.md takes the
