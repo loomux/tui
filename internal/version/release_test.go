@@ -529,7 +529,7 @@ func TestTopLevel(t *testing.T) {
 }
 
 func TestWorkflowJobs(t *testing.T) {
-	const wf = "name: x\njobs:\n  # a note\n  a:\n    steps:\n      # - run: sudo apt-get install -y -qq tmux\n      - run: go test ./...\n  b-c:\n    steps:\n      - run: true\nafter: 1\n"
+	const wf = "name: x\njobs:\n  # a note\n  a:\n    steps:\n      # - run: sudo apt-get install -y -qq tmux\n      - run: echo skipped # apt-get install -y -qq tmux\n      - run: go test ./...\n  b-c:\n    steps:\n      - run: true\nafter: 1\n"
 	got := workflowJobs(wf)
 	if len(got) != 2 || !strings.Contains(got["a"], "go test") || strings.Contains(got["a"], "tmux") || strings.Contains(got["b-c"], "go test") || strings.Contains(got["b-c"], "after") {
 		t.Errorf("workflowJobs = %q", got)
@@ -605,7 +605,7 @@ func TestWorkflowsThatTestInstallTmux(t *testing.T) {
 }
 
 // workflowJobs splits a workflow's jobs: block into each job's lines,
-// by job name (the keys two spaces in), without comment lines.
+// by job name (the keys two spaces in), without comments.
 func workflowJobs(wf string) map[string]string {
 	jobs := map[string]string{}
 	in, job := false, ""
@@ -621,6 +621,10 @@ func workflowJobs(wf string) map[string]string {
 		case strings.HasPrefix(strings.TrimSpace(line), "#"):
 			// a commented-out step installs nothing
 		case job != "":
+			// nor does one in a comment after a step's text
+			if i := strings.Index(line, " #"); i >= 0 {
+				line = line[:i]
+			}
 			jobs[job] += line + "\n"
 		}
 	}
