@@ -17,9 +17,9 @@ the web client.
 `loomux logout` and `loomux version`, plus the config file, the token
 stores, the keymap, the list of conversations (from which, or with
 `loomux attach`, a terminal attaches to an agent or watches it), the conversation
-screen, and `loomux open`, which starts on it. Chat is added ticket by
-ticket, following the build plan in the design: a conversation can be
-read so far, not answered.
+screen with its composer and cards, `loomux open`, which starts on it,
+and `loomux agents`. The rest is added ticket by ticket, following the
+build plan in the design.
 
 ## Design
 
@@ -44,6 +44,7 @@ oldest server a release is built and tested against.
 | loomux | Loomux server |
 |---|---|
 | `main` (the next release) | 0.4.7 or later |
+| 0.1.0 | 0.4.7 or later |
 
 A pin bump updates the `main` row, and cutting a milestone adds a row
 for it ([`docs/release.md`](docs/release.md)).
