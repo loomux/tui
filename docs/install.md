@@ -101,7 +101,7 @@ to:
 
 ```
 loomux 0.1.0
-server pin v0.3.143
+server pin v0.4.7
 ```
 
 If macOS refuses to open a file you downloaded with a browser ("cannot
@@ -118,10 +118,13 @@ stored token stay where they are.
 ## 5. Sign in
 
 `loomux login` signs the terminal in to the server through the
-browser. It isn't in a release yet: see the README's
-[Status](../README.md#status). The README's
-[Configuration](../README.md#configuration) covers profiles and where
-the token is kept.
+browser, with no password typed into the terminal. It's included from
+0.1.0 on. Its server must be one the
+README's [server versions](../README.md#server-versions) table lists
+for your release. The README's [Signing in](../README.md#signing-in)
+section describes the flow, and its
+[Configuration](../README.md#configuration) section covers profiles and
+where the token is kept.
 
 ## With go install
 

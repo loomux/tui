@@ -65,7 +65,7 @@ go build ./cmd/loomux
 
 ```
 loomux v0.0.0-20261105205442-e9cf01ab4ff8
-server pin v0.3.143
+server pin v0.4.7
 ```
 
 A release build ([`docs/release.md`](docs/release.md)) prints its release
